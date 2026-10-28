@@ -35,3 +35,6 @@ chrono = "0.4"
 hex = "0.4"
 notify = "8"
 duckdb = { version = "1.20000.0", features = ["bundled", "parquet", "json", "chrono"] }
+
+[dev-dependencies]
+tempfile = "3"

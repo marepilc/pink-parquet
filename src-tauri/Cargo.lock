@@ -3735,6 +3735,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-os",
  "tauri-plugin-single-instance",
+ "tempfile",
 ]
 
 [[package]]
