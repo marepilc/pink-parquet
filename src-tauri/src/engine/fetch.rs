@@ -1,0 +1,238 @@
+//! Row paging with a per-relation sort cache.
+
+use super::catalog::{quote_ident, Relation, SortKey};
+use super::error::EngineResult;
+use super::{ColumnInfo, ColumnKind, Engine};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_CACHE: AtomicU64 = AtomicU64::new(1);
+
+/// Select list that renders every column as text. DuckDB's own VARCHAR cast
+/// covers nested and temporal types; binary becomes lowercase `0x` hex.
+pub(crate) fn select_list(columns: &[ColumnInfo]) -> String {
+    columns
+        .iter()
+        .map(|c| {
+            let col = quote_ident(&c.name);
+            if c.kind == ColumnKind::Binary {
+                format!("'0x' || lower(hex({col})) AS {col}")
+            } else {
+                format!("CAST({col} AS VARCHAR) AS {col}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn order_by(sort: &[SortKey]) -> String {
+    sort.iter()
+        .map(|k| {
+            let dir = if k.ascending { "ASC" } else { "DESC" };
+            format!("{} {dir}", quote_ident(&k.column))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl Engine {
+    /// Qualified name to read the relation from in the given order: the
+    /// relation itself when unsorted, otherwise its sort cache table.
+    pub(crate) fn sorted_source(&self, rel: &Relation, sort: &[SortKey]) -> EngineResult<String> {
+        if sort.is_empty() {
+            return Ok(rel.qualified());
+        }
+        if let Some((cached_sort, table)) = &rel.sort_cache {
+            if cached_sort == sort {
+                return Ok(format!("cache.{}", quote_ident(table)));
+            }
+        }
+
+        let table = format!("{}_s{}", rel.id, NEXT_CACHE.fetch_add(1, Ordering::Relaxed));
+        let conn = self.conn()?;
+        conn.execute_batch(&format!(
+            "CREATE TABLE cache.{} AS SELECT * FROM {} ORDER BY {}",
+            quote_ident(&table),
+            rel.qualified(),
+            order_by(sort)
+        ))?;
+
+        let previous = {
+            let mut catalog = self.catalog.lock().unwrap();
+            match catalog.get_mut(&rel.id) {
+                Some(r) => r.sort_cache.replace((sort.to_vec(), table.clone())),
+                // Closed meanwhile: the new table is the one to drop.
+                None => Some((Vec::new(), table.clone())),
+            }
+        };
+        if let Some((_, old)) = previous {
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(&old)))?;
+        }
+        Ok(format!("cache.{}", quote_ident(&table)))
+    }
+
+    pub fn fetch_rows(
+        &self,
+        id: &str,
+        offset: u64,
+        limit: u64,
+        sort: &[SortKey],
+    ) -> EngineResult<Vec<Vec<Option<String>>>> {
+        let rel = self.relation(id)?;
+        let conn = self.conn()?;
+        let columns = self.columns(&conn, &rel)?;
+        let source = self.sorted_source(&rel, sort)?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {} FROM {source} LIMIT {limit} OFFSET {offset}",
+            select_list(&columns)
+        ))?;
+        let width = columns.len();
+        let rows = stmt.query_map([], |row| {
+            (0..width).map(|i| row.get::<_, Option<String>>(i)).collect()
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Drops the sort caches of file relations reading `path` and returns
+    /// their ids.
+    pub fn invalidate_path(&self, path: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut dropped = Vec::new();
+        {
+            let mut catalog = self.catalog.lock().unwrap();
+            for rel in catalog.relations_mut() {
+                if rel.path.as_deref() == Some(path) {
+                    ids.push(rel.id.clone());
+                    if let Some((_, table)) = rel.sort_cache.take() {
+                        dropped.push(table);
+                    }
+                }
+            }
+        }
+        if let Ok(conn) = self.conn() {
+            for table in dropped {
+                let _ = conn.execute_batch(&format!(
+                    "DROP TABLE IF EXISTS cache.{}",
+                    quote_ident(&table)
+                ));
+            }
+        }
+        ids.sort();
+        ids
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::catalog::SortKey;
+    use super::super::error::ErrorKind;
+    use super::super::test_support::write_fixture;
+    use super::super::Engine;
+
+    fn key(column: &str, ascending: bool) -> SortKey {
+        SortKey { column: column.to_string(), ascending }
+    }
+
+    fn open(engine: &Engine, dir: &std::path::Path, sql: &str) -> (String, String) {
+        let path = write_fixture(dir, "t.parquet", sql);
+        let path = path.to_string_lossy().to_string();
+        (engine.open_file(&path).unwrap().id, path)
+    }
+
+    fn cache_tables(engine: &Engine) -> Vec<String> {
+        let conn = engine.conn().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT table_name FROM duckdb_tables() WHERE schema_name = 'cache'")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    #[test]
+    fn pages_without_sort() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let (id, _) = open(&engine, dir.path(), "SELECT range AS i FROM range(250)");
+        let rows = engine.fetch_rows(&id, 200, 100, &[]).unwrap();
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0][0].as_deref(), Some("200"));
+    }
+
+    #[test]
+    fn sorted_pages_use_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let (id, _) = open(&engine, dir.path(), "SELECT range AS i FROM range(250)");
+        let desc = [key("i", false)];
+
+        let first = engine.fetch_rows(&id, 0, 100, &desc).unwrap();
+        assert_eq!(first[0][0].as_deref(), Some("249"));
+        let second = engine.fetch_rows(&id, 100, 100, &desc).unwrap();
+        assert_eq!(second[0][0].as_deref(), Some("149"));
+
+        let old_table = engine.relation(&id).unwrap().sort_cache.unwrap().1;
+        assert_eq!(cache_tables(&engine), [old_table.clone()]);
+
+        let asc = [key("i", true)];
+        assert_eq!(engine.fetch_rows(&id, 0, 1, &asc).unwrap()[0][0].as_deref(), Some("0"));
+        let new_table = engine.relation(&id).unwrap().sort_cache.unwrap().1;
+        assert_ne!(new_table, old_table);
+        assert_eq!(cache_tables(&engine), [new_table]);
+    }
+
+    #[test]
+    fn multi_column_sort_and_weird_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let (id, _) = open(
+            &engine,
+            dir.path(),
+            r#"SELECT range % 2 AS "select", range AS "my ""col"" x" FROM range(6)"#,
+        );
+        let rows = engine
+            .fetch_rows(&id, 0, 10, &[key("select", true), key("my \"col\" x", false)])
+            .unwrap();
+        assert_eq!(rows[0], [Some("0".to_string()), Some("4".to_string())]);
+    }
+
+    #[test]
+    fn formats_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let (id, _) = open(
+            &engine,
+            dir.path(),
+            r"SELECT NULL::INTEGER AS n, [1, 2]::INTEGER[] AS l, {'a': 1} AS st,
+                     '\xAA\x01'::BLOB AS b, DATE '2024-01-02' AS d, true AS bo",
+        );
+        let rows = engine.fetch_rows(&id, 0, 10, &[]).unwrap();
+        let expected: Vec<Option<String>> = [
+            None,
+            Some("[1, 2]"),
+            Some("{'a': 1}"),
+            Some("0xaa01"),
+            Some("2024-01-02"),
+            Some("true"),
+        ]
+        .iter()
+        .map(|v| v.map(str::to_string))
+        .collect();
+        assert_eq!(rows, [expected]);
+    }
+
+    #[test]
+    fn invalidate_path_drops_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let (id, path) = open(&engine, dir.path(), "SELECT range AS i FROM range(5)");
+        engine.fetch_rows(&id, 0, 10, &[key("i", false)]).unwrap();
+        assert_eq!(engine.invalidate_path(&path), [id.clone()]);
+        assert!(engine.relation(&id).unwrap().sort_cache.is_none());
+        assert!(cache_tables(&engine).is_empty());
+    }
+
+    #[test]
+    fn unknown_id_not_found() {
+        let engine = Engine::new(None).unwrap();
+        let err = engine.fetch_rows("f99", 0, 10, &[]).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotFound);
+    }
+}
