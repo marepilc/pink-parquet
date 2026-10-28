@@ -55,9 +55,15 @@ impl Engine {
         if key.is_plain() {
             return Ok(rel.qualified());
         }
-        if let Some((cached, table)) = &rel.view_cache {
-            if *cached == key {
-                return Ok(format!("cache.{}", quote_ident(table)));
+
+        let lock = self.cache_locks.lock().unwrap().entry(rel.id.clone()).or_default().clone();
+        let _building = lock.lock().unwrap();
+        // Another read may have built this view while we waited.
+        if let Some(r) = self.catalog.lock().unwrap().get(&rel.id) {
+            if let Some((cached, table)) = &r.view_cache {
+                if r.generation == rel.generation && *cached == key {
+                    return Ok(format!("cache.{}", quote_ident(table)));
+                }
             }
         }
 
@@ -359,5 +365,31 @@ mod tests {
         assert_eq!(engine.count_rows(&id, &s_in("v0")).unwrap(), 7);
         let rows = engine.fetch_rows(&id, 6, 10, &s_in("v0")).unwrap();
         assert_eq!(rows[0][0].as_deref(), Some("18"));
+    }
+
+    #[test]
+    fn concurrent_reads_of_a_new_view_share_one_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = std::sync::Arc::new(Engine::new(None).unwrap());
+        let (id, _) = open(&engine, dir.path(), "SELECT range AS i, 'v' || (range % 50) AS s FROM range(200000)");
+        for n in 0..20 {
+            let view = s_in(&format!("v{n}"));
+            let threads: Vec<_> = (0..4)
+                .map(|t| {
+                    let (engine, id, view) = (engine.clone(), id.clone(), view.clone());
+                    std::thread::spawn(move || {
+                        if t % 2 == 0 {
+                            engine.count_rows(&id, &view).map(|c| c as usize)
+                        } else {
+                            engine.fetch_rows(&id, 0, 100, &view).map(|r| r.len())
+                        }
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap().unwrap();
+            }
+        }
+        assert_eq!(cache_tables(&engine).len(), 1);
     }
 }

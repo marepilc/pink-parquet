@@ -307,9 +307,14 @@
   }
 
 
+  // Bumped by every reload; reads started for an older view are dropped,
+  // including their errors (their cache may be gone by now).
+  let readGeneration = 0
+
   async function reloadData() {
     const session = dataStore.activeSession
     if (!session) return
+    const generation = ++readGeneration
 
     // Reset scroll position when reloading data (e.g. after sort change)
     if (tableContainer) {
@@ -324,8 +329,10 @@
 
     try {
       const page = await dataStore.firstPage(current.info, session.sortStates, session.view)
+      if (generation !== readGeneration) return
       dataStore.setData(page, session.id, isQuery)
     } catch (error) {
+      if (generation !== readGeneration) return
       console.error('Error reloading data:', error)
       dataStore.setError(errorMessage(error), session.id)
     }
@@ -338,10 +345,15 @@
     const relationId = dataStore.displayRelationId(session)
     if (!relationId) return
     const isQuery = shouldUseSqlQuery(session)
+    const generation = readGeneration
     dataStore.setLoadingMore(true, session.id, isQuery)
 
     try {
       const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, dataStore.viewSpec(session))
+      if (generation !== readGeneration) {
+        dataStore.setLoadingMore(false, session.id, isQuery)
+        return
+      }
       dataStore.appendRows(newRows, session.id, isQuery)
     } catch (error) {
       console.error('Error loading more rows:', error)
@@ -705,7 +717,7 @@
 </script>
 
 <div class="data-table-container">
-  {#if dataStore.error && dataStore.isSqlTabActive}
+  {#if dataStore.error}
     <div class="error-banner">
       <div class="error-content">
         <svg

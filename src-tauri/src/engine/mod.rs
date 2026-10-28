@@ -119,6 +119,9 @@ pub struct Engine {
     /// Runs cancelled while not executing (before start or while their
     /// result was being described). Lock order: `running`, then this.
     cancelled: Mutex<HashSet<String>>,
+    /// Per-relation locks held while a view cache is built, so concurrent
+    /// reads of a new view build it once instead of dropping each other's.
+    cache_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl Engine {
@@ -142,6 +145,7 @@ impl Engine {
             catalog: Mutex::new(Catalog::default()),
             running: Mutex::new(HashMap::new()),
             cancelled: Mutex::new(HashSet::new()),
+            cache_locks: Mutex::new(HashMap::new()),
         })
     }
 
@@ -369,6 +373,7 @@ impl Engine {
             self.close_relation(&id)?;
         }
         *self.catalog.lock().unwrap() = Catalog::default();
+        self.cache_locks.lock().unwrap().clear();
         Ok(())
     }
 
@@ -390,6 +395,7 @@ impl Engine {
         }
         conn.execute_batch(&sql)?;
         self.catalog.lock().unwrap().remove(id);
+        self.cache_locks.lock().unwrap().remove(id);
         Ok(())
     }
 }
