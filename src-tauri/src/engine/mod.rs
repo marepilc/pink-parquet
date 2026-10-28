@@ -9,6 +9,7 @@ pub mod duckdb_engine;
 pub mod error;
 pub mod fetch;
 pub mod metadata;
+pub mod stats;
 #[cfg(test)]
 pub mod test_support;
 
