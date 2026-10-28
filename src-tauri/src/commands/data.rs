@@ -5,7 +5,7 @@ use crate::engine::catalog::SortKey;
 use crate::engine::error::{EngineError, EngineResult, ErrorKind};
 use crate::engine::export::ExportFormat;
 use crate::engine::query::QueryTarget;
-use crate::engine::stats::{ColumnStats, HistogramData};
+use crate::engine::stats::{ColumnStats, HistogramData, ValueCount};
 use crate::engine::view::ViewSpec;
 use crate::engine::{Engine, RelationInfo};
 use std::collections::HashMap;
@@ -84,8 +84,9 @@ pub async fn count_rows(engine: EngineState<'_>, id: String, view: ViewSpec) -> 
 pub async fn relation_stats(
     engine: EngineState<'_>,
     id: String,
+    view: ViewSpec,
 ) -> EngineResult<HashMap<String, ColumnStats>> {
-    blocking(&engine, move |e| e.relation_stats(&id)).await
+    blocking(&engine, move |e| e.relation_stats(&id, &view)).await
 }
 
 #[tauri::command]
@@ -94,8 +95,21 @@ pub async fn column_histogram(
     id: String,
     column: String,
     bins: Option<u32>,
+    view: ViewSpec,
 ) -> EngineResult<HistogramData> {
-    blocking(&engine, move |e| e.column_histogram(&id, &column, bins)).await
+    blocking(&engine, move |e| e.column_histogram(&id, &column, bins, &view)).await
+}
+
+#[tauri::command]
+pub async fn column_values(
+    engine: EngineState<'_>,
+    id: String,
+    column: String,
+    view: ViewSpec,
+    prefix: Option<String>,
+    limit: Option<u32>,
+) -> EngineResult<Vec<ValueCount>> {
+    blocking(&engine, move |e| e.column_values(&id, &column, &view, prefix.as_deref(), limit)).await
 }
 
 #[tauri::command]

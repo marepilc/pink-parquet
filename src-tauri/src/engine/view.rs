@@ -86,7 +86,7 @@ pub(crate) fn display_expr(column: &ColumnInfo) -> String {
     }
 }
 
-fn find<'a>(columns: &'a [ColumnInfo], name: &str) -> EngineResult<&'a ColumnInfo> {
+pub(crate) fn find_column<'a>(columns: &'a [ColumnInfo], name: &str) -> EngineResult<&'a ColumnInfo> {
     columns
         .iter()
         .find(|c| c.name == name)
@@ -97,7 +97,7 @@ fn find<'a>(columns: &'a [ColumnInfo], name: &str) -> EngineResult<&'a ColumnInf
 pub(crate) fn projection(view: &ViewSpec, columns: &[ColumnInfo]) -> EngineResult<Vec<ColumnInfo>> {
     match &view.columns {
         None => Ok(columns.to_vec()),
-        Some(names) => names.iter().map(|n| find(columns, n).cloned()).collect(),
+        Some(names) => names.iter().map(|n| find_column(columns, n).cloned()).collect(),
     }
 }
 
@@ -170,7 +170,7 @@ pub(crate) fn where_sql(
 ) -> EngineResult<Option<String>> {
     let mut parts = Vec::new();
     for filter in &view.filters {
-        let column = find(columns, &filter.column)?;
+        let column = find_column(columns, &filter.column)?;
         if Some(filter.column.as_str()) != skip_column {
             parts.push(format!("({})", filter_sql(filter, column)?));
         }
@@ -188,7 +188,7 @@ pub(crate) fn where_sql(
 pub(crate) fn check_bounds(conn: &Connection, view: &ViewSpec, columns: &[ColumnInfo]) -> EngineResult<()> {
     for filter in &view.filters {
         let FilterOp::Between { min, max } = &filter.op else { continue };
-        let column = find(columns, &filter.column)?;
+        let column = find_column(columns, &filter.column)?;
         if !is_range_kind(column.kind) {
             continue; // where_sql reports it
         }

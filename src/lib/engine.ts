@@ -138,12 +138,23 @@ export function countRows(id: string, view: ViewSpec) {
     return invoke<number>('count_rows', {id, view})
 }
 
-export function relationStats(id: string) {
-    return invoke<Record<string, ColumnStats>>('relation_stats', {id})
+/** Statistics of the view's visible columns over its rows. */
+export function relationStats(id: string, view: ViewSpec) {
+    return invoke<Record<string, ColumnStats>>('relation_stats', {id, view})
 }
 
-export function columnHistogram(id: string, column: string, bins?: number) {
-    return invoke<HistogramData>('column_histogram', {id, column, bins: bins ?? null})
+export function columnHistogram(id: string, column: string, bins: number | undefined, view: ViewSpec) {
+    return invoke<HistogramData>('column_histogram', {id, column, bins: bins ?? null, view})
+}
+
+export interface ValueCount {
+    value: string | null
+    count: number
+}
+
+/** Most frequent display values of a column, ignoring the column's own filter. */
+export function columnValues(id: string, column: string, view: ViewSpec, prefix?: string, limit?: number) {
+    return invoke<ValueCount[]>('column_values', {id, column, view, prefix: prefix ?? null, limit: limit ?? null})
 }
 
 export const EXPORT_EXTENSIONS = ['parquet', 'csv', 'tsv', 'json']

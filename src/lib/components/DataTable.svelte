@@ -504,7 +504,7 @@
       const columnName = columns[colIndex]?.name
       if (!columnName) return
 
-      const allStats = await relationStats(relationId)
+      const allStats = await relationStats(relationId, sortedView([]))
       if (allStats[columnName]) {
         statsPopover.stats = allStats[columnName]
       }
@@ -512,7 +512,7 @@
       // Fetch histogram for numeric columns
       if (isNumericColumn(colIndex)) {
         try {
-          statsPopover.histogram = await columnHistogram(relationId, columnName, 20)
+          statsPopover.histogram = await columnHistogram(relationId, columnName, 20, sortedView([]))
         } catch (histError) {
           console.error('Error fetching histogram:', errorMessage(histError))
           statsPopover.histogram = null
