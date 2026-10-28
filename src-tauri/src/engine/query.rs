@@ -73,7 +73,7 @@ impl Engine {
                     name: unique_name(&base, &catalog.names()),
                     kind: RelationKind::Query,
                     path: None,
-                    sort_cache: None,
+                    view_cache: None,
                     columns: None,
                     generation: 0,
                     materialized: false,
@@ -121,7 +121,7 @@ impl Engine {
         let old_cache = self.catalog.lock().unwrap().get_mut(&rel.id).and_then(|r| {
             r.generation += 1;
             r.columns = None;
-            r.sort_cache.take()
+            r.view_cache.take()
         });
         if let Some((_, table)) = old_cache {
             conn.execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(&table)))?;
@@ -176,7 +176,7 @@ mod tests {
     }
 
     fn one(engine: &Engine, id: &str) -> Vec<Vec<Option<String>>> {
-        engine.fetch_rows(id, 0, 100, &[]).unwrap()
+        engine.fetch_rows(id, 0, 100, &super::super::view::ViewSpec::default()).unwrap()
     }
 
     #[test]
@@ -198,14 +198,14 @@ mod tests {
         let (_dir, engine) = with_sales();
         let q1 = engine.run_query("SELECT i FROM sales", "r1", named("query1")).unwrap();
         engine
-            .fetch_rows(&q1.id, 0, 10, &[SortKey { column: "i".into(), ascending: false }])
+            .fetch_rows(&q1.id, 0, 10, &super::super::view::ViewSpec::sorted(&[SortKey { column: "i".into(), ascending: false }]))
             .unwrap();
 
         let again = engine.run_query("SELECT 1 AS y", "r2", by_id("q1")).unwrap();
         assert_eq!((again.id.as_str(), again.name.as_str()), ("q1", "query1"));
         let cols: Vec<_> = again.columns.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(cols, ["y"]);
-        assert!(engine.relation("q1").unwrap().sort_cache.is_none());
+        assert!(engine.relation("q1").unwrap().view_cache.is_none());
         assert_eq!(one(&engine, "q1"), [[Some("1".to_string())]]);
     }
 

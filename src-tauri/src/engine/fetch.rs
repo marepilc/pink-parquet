@@ -1,8 +1,9 @@
-//! Row paging with a per-relation sort cache.
+//! Row paging with a per-relation view cache.
 
 use super::catalog::{quote_ident, Relation, SortKey};
 use super::error::EngineResult;
-use super::{ColumnInfo, ColumnKind, Engine};
+use super::view::{check_bounds, display_expr, projection, where_sql, ViewSpec};
+use super::{ColumnInfo, Engine};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_CACHE: AtomicU64 = AtomicU64::new(1);
@@ -12,14 +13,7 @@ static NEXT_CACHE: AtomicU64 = AtomicU64::new(1);
 pub(crate) fn select_list(columns: &[ColumnInfo]) -> String {
     columns
         .iter()
-        .map(|c| {
-            let col = quote_ident(&c.name);
-            if c.kind == ColumnKind::Binary {
-                format!("'0x' || lower(hex({col})) AS {col}")
-            } else {
-                format!("CAST({col} AS VARCHAR) AS {col}")
-            }
-        })
+        .map(|c| format!("{} AS {}", display_expr(c), quote_ident(&c.name)))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -34,48 +28,64 @@ fn order_by(sort: &[SortKey]) -> String {
         .join(", ")
 }
 
+/// `SELECT *` over the relation narrowed and ordered by the view.
+fn view_select(rel: &Relation, columns: &[ColumnInfo], key: &ViewSpec) -> EngineResult<String> {
+    let mut sql = format!("SELECT * FROM {}", rel.qualified());
+    if let Some(cond) = where_sql(key, columns, None)? {
+        sql.push_str(&format!(" WHERE {cond}"));
+    }
+    if !key.sort.is_empty() {
+        sql.push_str(&format!(" ORDER BY {}", order_by(&key.sort)));
+    }
+    Ok(sql)
+}
+
 impl Engine {
-    /// Qualified name to read the relation from in the given order: the
-    /// relation itself when unsorted, otherwise its sort cache table.
-    pub(crate) fn sorted_source(&self, rel: &Relation, sort: &[SortKey]) -> EngineResult<String> {
-        if sort.is_empty() {
+    /// What to read the view's rows from, in order: the relation itself for
+    /// a plain view, otherwise its view cache table.
+    pub(crate) fn view_source(
+        &self,
+        rel: &Relation,
+        columns: &[ColumnInfo],
+        view: &ViewSpec,
+    ) -> EngineResult<String> {
+        let key = view.cache_key();
+        projection(view, columns)?;
+        let select = view_select(rel, columns, &key)?;
+        if key.is_plain() {
             return Ok(rel.qualified());
         }
-        if let Some((cached_sort, table)) = &rel.sort_cache {
-            if cached_sort == sort {
+        if let Some((cached, table)) = &rel.view_cache {
+            if *cached == key {
                 return Ok(format!("cache.{}", quote_ident(table)));
             }
         }
 
-        let table = format!("{}_s{}", rel.id, NEXT_CACHE.fetch_add(1, Ordering::Relaxed));
         let conn = self.conn()?;
-        conn.execute_batch(&format!(
-            "CREATE TABLE cache.{} AS SELECT * FROM {} ORDER BY {}",
-            quote_ident(&table),
-            rel.qualified(),
-            order_by(sort)
-        ))?;
-        if self.install_sort_cache(rel, sort, &table)? {
+        check_bounds(&conn, &key, columns)?;
+        let table = format!("{}_v{}", rel.id, NEXT_CACHE.fetch_add(1, Ordering::Relaxed));
+        conn.execute_batch(&format!("CREATE TABLE cache.{} AS {select}", quote_ident(&table)))?;
+        if self.install_view_cache(rel, &key, &table)? {
             return Ok(format!("cache.{}", quote_ident(&table)));
         }
-        // The data changed while the cache was built: read it fresh, sorted.
-        Ok(format!("(SELECT * FROM {} ORDER BY {})", rel.qualified(), order_by(sort)))
+        // The data changed while the cache was built: read it fresh.
+        Ok(format!("({select})"))
     }
 
-    /// Stores `table` as the relation's sort cache and drops the previous one.
+    /// Stores `table` as the relation's view cache and drops the previous one.
     /// If the relation was closed or its data changed since `rel` was taken,
     /// `table` is stale: it is dropped instead and `false` is returned.
-    pub(crate) fn install_sort_cache(
+    pub(crate) fn install_view_cache(
         &self,
         rel: &Relation,
-        sort: &[SortKey],
+        key: &ViewSpec,
         table: &str,
     ) -> EngineResult<bool> {
         let (installed, drop) = {
             let mut catalog = self.catalog.lock().unwrap();
             match catalog.get_mut(&rel.id) {
                 Some(r) if r.generation == rel.generation => {
-                    let old = r.sort_cache.replace((sort.to_vec(), table.to_string()));
+                    let old = r.view_cache.replace((key.clone(), table.to_string()));
                     (true, old.map(|(_, t)| t))
                 }
                 _ => (false, Some(table.to_string())),
@@ -93,24 +103,35 @@ impl Engine {
         id: &str,
         offset: u64,
         limit: u64,
-        sort: &[SortKey],
+        view: &ViewSpec,
     ) -> EngineResult<Vec<Vec<Option<String>>>> {
         let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let columns = self.columns(&conn, &rel)?;
-        let source = self.sorted_source(&rel, sort)?;
+        let visible = projection(view, &columns)?;
+        let source = self.view_source(&rel, &columns, view)?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {} FROM {source} LIMIT {limit} OFFSET {offset}",
-            select_list(&columns)
+            select_list(&visible)
         ))?;
-        let width = columns.len();
+        let width = visible.len();
         let rows = stmt.query_map([], |row| {
             (0..width).map(|i| row.get::<_, Option<String>>(i)).collect()
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Drops the sort caches of file relations reading `path` and returns
+    /// Rows left after the view's filters and search.
+    pub fn count_rows(&self, id: &str, view: &ViewSpec) -> EngineResult<u64> {
+        let rel = self.fresh_relation(id)?;
+        let conn = self.conn()?;
+        let columns = self.columns(&conn, &rel)?;
+        let source = self.view_source(&rel, &columns, view)?;
+        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {source}"), [], |r| r.get(0))?;
+        Ok(n as u64)
+    }
+
+    /// Drops the view caches of file relations reading `path` and returns
     /// their ids.
     pub fn invalidate_path(&self, path: &str) -> Vec<String> {
         let mut ids = Vec::new();
@@ -123,7 +144,7 @@ impl Engine {
                     rel.generation += 1;
                     rel.columns = None;
                     rel.stale = rel.materialized;
-                    if let Some((_, table)) = rel.sort_cache.take() {
+                    if let Some((_, table)) = rel.view_cache.take() {
                         dropped.push(table);
                     }
                 }
@@ -145,6 +166,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::super::catalog::SortKey;
+    use super::super::view::{Filter, FilterOp, ViewSpec};
     use super::super::error::ErrorKind;
     use super::super::test_support::write_fixture;
     use super::super::Engine;
@@ -172,29 +194,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::new(None).unwrap();
         let (id, _) = open(&engine, dir.path(), "SELECT range AS i FROM range(250)");
-        let rows = engine.fetch_rows(&id, 200, 100, &[]).unwrap();
+        let rows = engine.fetch_rows(&id, 200, 100, &ViewSpec::default()).unwrap();
         assert_eq!(rows.len(), 50);
         assert_eq!(rows[0][0].as_deref(), Some("200"));
     }
 
     #[test]
-    fn sorted_pages_use_cache() {
+    fn view_cache_reused_and_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::new(None).unwrap();
         let (id, _) = open(&engine, dir.path(), "SELECT range AS i FROM range(250)");
         let desc = [key("i", false)];
 
-        let first = engine.fetch_rows(&id, 0, 100, &desc).unwrap();
+        let first = engine.fetch_rows(&id, 0, 100, &ViewSpec::sorted(&desc)).unwrap();
         assert_eq!(first[0][0].as_deref(), Some("249"));
-        let second = engine.fetch_rows(&id, 100, 100, &desc).unwrap();
+        let second = engine.fetch_rows(&id, 100, 100, &ViewSpec::sorted(&desc)).unwrap();
         assert_eq!(second[0][0].as_deref(), Some("149"));
 
-        let old_table = engine.relation(&id).unwrap().sort_cache.unwrap().1;
+        let old_table = engine.relation(&id).unwrap().view_cache.unwrap().1;
         assert_eq!(cache_tables(&engine), std::slice::from_ref(&old_table));
 
         let asc = [key("i", true)];
-        assert_eq!(engine.fetch_rows(&id, 0, 1, &asc).unwrap()[0][0].as_deref(), Some("0"));
-        let new_table = engine.relation(&id).unwrap().sort_cache.unwrap().1;
+        assert_eq!(engine.fetch_rows(&id, 0, 1, &ViewSpec::sorted(&asc)).unwrap()[0][0].as_deref(), Some("0"));
+        let new_table = engine.relation(&id).unwrap().view_cache.unwrap().1;
         assert_ne!(new_table, old_table);
         assert_eq!(cache_tables(&engine), [new_table]);
     }
@@ -209,7 +231,7 @@ mod tests {
             r#"SELECT range % 2 AS "select", range AS "my ""col"" x" FROM range(6)"#,
         );
         let rows = engine
-            .fetch_rows(&id, 0, 10, &[key("select", true), key("my \"col\" x", false)])
+            .fetch_rows(&id, 0, 10, &ViewSpec::sorted(&[key("select", true), key("my \"col\" x", false)]))
             .unwrap();
         assert_eq!(rows[0], [Some("0".to_string()), Some("4".to_string())]);
     }
@@ -224,7 +246,7 @@ mod tests {
             r"SELECT NULL::INTEGER AS n, [1, 2]::INTEGER[] AS l, {'a': 1} AS st,
                      '\xAA\x01'::BLOB AS b, DATE '2024-01-02' AS d, true AS bo",
         );
-        let rows = engine.fetch_rows(&id, 0, 10, &[]).unwrap();
+        let rows = engine.fetch_rows(&id, 0, 10, &ViewSpec::default()).unwrap();
         let expected: Vec<Option<String>> = [
             None,
             Some("[1, 2]"),
@@ -244,14 +266,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::new(None).unwrap();
         let (id, path) = open(&engine, dir.path(), "SELECT range AS i FROM range(5)");
-        engine.fetch_rows(&id, 0, 10, &[key("i", false)]).unwrap();
+        engine.fetch_rows(&id, 0, 10, &ViewSpec::sorted(&[key("i", false)])).unwrap();
         assert_eq!(engine.invalidate_path(&path), std::slice::from_ref(&id));
-        assert!(engine.relation(&id).unwrap().sort_cache.is_none());
+        assert!(engine.relation(&id).unwrap().view_cache.is_none());
         assert!(cache_tables(&engine).is_empty());
     }
 
     #[test]
-    fn stale_sort_cache_is_not_installed() {
+    fn stale_view_cache_is_not_installed() {
         let engine = Engine::new(None).unwrap();
         let q = engine.run_query("SELECT range AS i FROM range(5)", "r1", None).unwrap();
         // A sort cache built from the data before a re-run finished...
@@ -263,11 +285,11 @@ mod tests {
         engine.run_query("SELECT 42 AS i", "r2", target).unwrap();
 
         // ...must not be installed once the relation has moved on.
-        let installed = engine.install_sort_cache(&before, &[key("i", false)], "stale").unwrap();
+        let installed = engine.install_view_cache(&before, &ViewSpec::sorted(&[key("i", false)]), "stale").unwrap();
         assert!(!installed);
-        assert!(engine.relation(&q.id).unwrap().sort_cache.is_none());
+        assert!(engine.relation(&q.id).unwrap().view_cache.is_none());
         assert!(cache_tables(&engine).is_empty());
-        let rows = engine.fetch_rows(&q.id, 0, 10, &[key("i", false)]).unwrap();
+        let rows = engine.fetch_rows(&q.id, 0, 10, &ViewSpec::sorted(&[key("i", false)])).unwrap();
         assert_eq!(rows, [[Some("42".to_string())]]);
     }
 
@@ -283,13 +305,59 @@ mod tests {
         write_fixture(dir.path(), "t.csv", "SELECT 1 AS a, 2 AS b");
         engine.invalidate_path(&path);
         assert!(engine.relation(&id).unwrap().columns.is_none());
-        assert_eq!(engine.fetch_rows(&id, 0, 10, &[]).unwrap()[0].len(), 2);
+        assert_eq!(engine.fetch_rows(&id, 0, 10, &ViewSpec::default()).unwrap()[0].len(), 2);
     }
 
     #[test]
     fn unknown_id_not_found() {
         let engine = Engine::new(None).unwrap();
-        let err = engine.fetch_rows("f99", 0, 10, &[]).unwrap_err();
+        let err = engine.fetch_rows("f99", 0, 10, &ViewSpec::default()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::NotFound);
+    }
+
+    fn s_in(value: &str) -> ViewSpec {
+        ViewSpec {
+            filters: vec![Filter {
+                column: "s".into(),
+                op: FilterOp::In { values: vec![Some(value.to_string())] },
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn filtered_view_cache_reused_and_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let (id, _) = open(&engine, dir.path(), "SELECT range AS i, 'v' || (range % 3) AS s FROM range(9)");
+        assert_eq!(engine.count_rows(&id, &s_in("v0")).unwrap(), 3);
+        let table = engine.relation(&id).unwrap().view_cache.unwrap().1;
+        // Hiding columns does not change the cache.
+        let hidden = ViewSpec { columns: Some(vec!["i".into()]), ..s_in("v0") };
+        assert_eq!(engine.fetch_rows(&id, 0, 10, &hidden).unwrap().len(), 3);
+        assert_eq!(cache_tables(&engine), std::slice::from_ref(&table));
+
+        assert_eq!(engine.count_rows(&id, &s_in("v1")).unwrap(), 3);
+        let new_table = engine.relation(&id).unwrap().view_cache.unwrap().1;
+        assert_ne!(new_table, table);
+        assert_eq!(cache_tables(&engine), [new_table]);
+
+        // A plain view reads the relation and keeps the cache.
+        assert_eq!(engine.count_rows(&id, &ViewSpec::default()).unwrap(), 9);
+    }
+
+    #[test]
+    fn view_cache_invalidated_by_file_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let sql = |n: u32| format!("SELECT range AS i, 'v' || (range % 3) AS s FROM range({n})");
+        let (id, path) = open(&engine, dir.path(), &sql(10));
+        assert_eq!(engine.count_rows(&id, &s_in("v0")).unwrap(), 4);
+
+        write_fixture(dir.path(), "t.parquet", &sql(20));
+        engine.invalidate_path(&path);
+        assert_eq!(engine.count_rows(&id, &s_in("v0")).unwrap(), 7);
+        let rows = engine.fetch_rows(&id, 6, 10, &s_in("v0")).unwrap();
+        assert_eq!(rows[0][0].as_deref(), Some("18"));
     }
 }

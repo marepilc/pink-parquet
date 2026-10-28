@@ -1,5 +1,6 @@
 //! Relation catalog: ids, SQL names and identifier quoting.
 
+use super::view::ViewSpec;
 use super::ColumnInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -65,8 +66,9 @@ pub struct Relation {
     pub name: String,
     pub kind: RelationKind,
     pub path: Option<String>,
-    /// Sort the cache table was built for, and the cache table's name.
-    pub sort_cache: Option<(Vec<SortKey>, String)>,
+    /// View the cache table was built for (its `cache_key`), and the cache
+    /// table's name.
+    pub view_cache: Option<(ViewSpec, String)>,
     /// Columns as last described; `None` until described or after the data
     /// changed.
     pub columns: Option<Vec<ColumnInfo>>,

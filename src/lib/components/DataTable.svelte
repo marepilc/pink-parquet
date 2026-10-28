@@ -6,6 +6,7 @@
     copyRelationTsv,
     errorMessage,
     fetchRows,
+    sortedView,
     isEngineError,
     relationStats,
     type ColumnInfo,
@@ -272,7 +273,7 @@
     dataStore.setLoading(true, session.id, isQuery)
 
     try {
-      const newRows = await fetchRows(relationId, 0, BATCH_SIZE, session.sortStates)
+      const newRows = await fetchRows(relationId, 0, BATCH_SIZE, sortedView(session.sortStates))
       dataStore.setData({ info: current.info, rows: newRows }, session.id, isQuery)
     } catch (error) {
       console.error('Error reloading data:', error)
@@ -290,7 +291,7 @@
     dataStore.setLoadingMore(true, session.id, isQuery)
 
     try {
-      const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, session.sortStates)
+      const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, sortedView(session.sortStates))
       dataStore.appendRows(newRows, session.id, isQuery)
     } catch (error) {
       console.error('Error loading more rows:', error)

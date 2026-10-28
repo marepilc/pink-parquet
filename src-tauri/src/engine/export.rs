@@ -3,6 +3,7 @@
 use super::catalog::{quote_literal, SortKey};
 use super::error::{EngineError, EngineResult, ErrorKind};
 use super::fetch::select_list;
+use super::view::ViewSpec;
 use super::Engine;
 use serde::Deserialize;
 use std::path::Path;
@@ -68,7 +69,8 @@ impl Engine {
         if let Some(parent) = Path::new(path).parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let source = self.sorted_source(&rel, sort)?;
+        let columns = self.columns(&self.conn()?, &rel)?;
+        let source = self.view_source(&rel, &columns, &ViewSpec::sorted(sort))?;
         let tmp = format!(
             "{path}.tmp-{}-{}",
             std::process::id(),
@@ -112,7 +114,7 @@ impl Engine {
         }
 
         let columns = self.columns(&conn, &rel)?;
-        let source = self.sorted_source(&rel, sort)?;
+        let source = self.view_source(&rel, &columns, &ViewSpec::sorted(sort))?;
         let mut stmt = conn.prepare(&format!("SELECT {} FROM {source}", select_list(&columns)))?;
         let width = columns.len();
         let mut lines = vec![columns.iter().map(|c| tsv_field(&c.name)).collect::<Vec<_>>().join("\t")];
@@ -151,7 +153,7 @@ mod tests {
             engine.export_relation(&q.id, &path, format, &desc()).unwrap();
             let info = engine.open_file(&path).unwrap();
             assert_eq!(info.row_count, 10, "{file}");
-            assert_eq!(engine.fetch_rows(&info.id, 0, 1, &[]).unwrap()[0][0].as_deref(), Some("9"));
+            assert_eq!(engine.fetch_rows(&info.id, 0, 1, &super::super::view::ViewSpec::default()).unwrap()[0][0].as_deref(), Some("9"));
         }
     }
 
@@ -165,7 +167,7 @@ mod tests {
         engine.export_relation(&info.id, &path, ExportFormat::Parquet, &desc()).unwrap();
 
         assert_eq!(engine.describe_relation(&info.id).unwrap().row_count, 10);
-        assert_eq!(engine.fetch_rows(&info.id, 0, 1, &[]).unwrap()[0][0].as_deref(), Some("9"));
+        assert_eq!(engine.fetch_rows(&info.id, 0, 1, &super::super::view::ViewSpec::default()).unwrap()[0][0].as_deref(), Some("9"));
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
@@ -198,7 +200,7 @@ mod tests {
             engine.export_relation(&q.id, &path, format, &desc()).unwrap();
             let info = engine.open_file(&path).unwrap();
             assert_eq!(info.row_count, 3, "{file}");
-            let rows = engine.fetch_rows(&info.id, 0, 1, &[]).unwrap();
+            let rows = engine.fetch_rows(&info.id, 0, 1, &super::super::view::ViewSpec::default()).unwrap();
             assert_eq!(rows[0], [Some("2".to_string()), Some("a\tb".to_string())], "{file}");
         }
     }

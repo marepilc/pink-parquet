@@ -2,7 +2,7 @@
 //!
 //! `Engine` owns one in-memory DuckDB database. Every open file is a view in
 //! `main`; every query result is a table in `results` (with a view in `main`
-//! so SQL can use it unqualified); sort caches are tables in `cache`.
+//! so SQL can use it unqualified); view caches are tables in `cache`.
 
 pub mod catalog;
 pub mod duckdb_engine;
@@ -12,6 +12,7 @@ pub mod fetch;
 pub mod metadata;
 pub mod query;
 pub mod stats;
+pub mod view;
 #[cfg(test)]
 pub mod test_support;
 
@@ -234,7 +235,7 @@ impl Engine {
                 name,
                 kind: RelationKind::File,
                 path: Some(path.to_string()),
-                sort_cache: None,
+                view_cache: None,
                 columns: None,
                 generation: 0,
                 materialized: extension(path) != "parquet",
@@ -384,7 +385,7 @@ impl Engine {
                 name = quote_ident(&rel.name)
             ),
         };
-        if let Some((_, table)) = &rel.sort_cache {
+        if let Some((_, table)) = &rel.view_cache {
             sql.push_str(&format!("DROP TABLE IF EXISTS cache.{};", quote_ident(table)));
         }
         conn.execute_batch(&sql)?;
@@ -518,7 +519,7 @@ mod tests {
         let engine = engine();
         let info = engine.open_file(&path.to_string_lossy()).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert!(engine.fetch_rows(&info.id, 0, 10, &[]).is_err());
+        assert!(engine.fetch_rows(&info.id, 0, 10, &super::view::ViewSpec::default()).is_err());
     }
 
     #[test]
@@ -537,7 +538,7 @@ mod tests {
         write_fixture(dir.path(), "t.csv", "SELECT range AS i FROM range(7)");
         engine.invalidate_path(&path);
         assert_eq!(engine.describe_relation(&info.id).unwrap().row_count, 7);
-        assert_eq!(engine.fetch_rows(&info.id, 6, 10, &[]).unwrap()[0][0].as_deref(), Some("6"));
+        assert_eq!(engine.fetch_rows(&info.id, 6, 10, &super::view::ViewSpec::default()).unwrap()[0][0].as_deref(), Some("6"));
 
         let renamed = engine.rename_relation(&info.id, "u").unwrap();
         assert_eq!(renamed.row_count, 7);
@@ -559,7 +560,7 @@ mod tests {
         let engine = engine();
         let f = engine.open_file(&path.to_string_lossy()).unwrap();
         engine.run_query("SELECT * FROM t", "r", Some(query::QueryTarget { id: None, name: Some("query1".into()) })).unwrap();
-        engine.fetch_rows(&f.id, 0, 10, &[catalog::SortKey { column: "i".into(), ascending: false }]).unwrap();
+        engine.fetch_rows(&f.id, 0, 10, &view::ViewSpec::sorted(&[catalog::SortKey { column: "i".into(), ascending: false }])).unwrap();
 
         engine.reset().unwrap();
         assert!(engine.catalog.lock().unwrap().names().is_empty());

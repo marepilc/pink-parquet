@@ -280,6 +280,7 @@ pub fn run() {
             commands::data::rename_relation,
             commands::data::close_relation,
             commands::data::fetch_rows,
+            commands::data::count_rows,
             commands::data::relation_stats,
             commands::data::column_histogram,
             commands::data::export_relation,

@@ -47,6 +47,25 @@ export interface SortKey {
     ascending: boolean
 }
 
+export type Filter =
+    | {column: string; op: 'between'; min?: string; max?: string}
+    | {column: string; op: 'in'; values: (string | null)[]}
+    | {column: string; op: 'contains'; text: string}
+    | {column: string; op: 'is_null'}
+    | {column: string; op: 'not_null'}
+
+/** What a data read shows: order, filters (AND), search and visible columns. */
+export interface ViewSpec {
+    sort: SortKey[]
+    filters: Filter[]
+    search: string | null
+    columns: string[] | null
+}
+
+export function sortedView(sort: SortKey[]): ViewSpec {
+    return {sort, filters: [], search: null, columns: null}
+}
+
 export interface EngineError {
     kind: 'sql' | 'io' | 'unsupported' | 'not_found' | 'cancelled'
     message: string
@@ -110,8 +129,13 @@ export function closeRelation(id: string) {
     return invoke<void>('close_relation', {id})
 }
 
-export function fetchRows(id: string, offset: number, limit: number, sort: SortKey[]) {
-    return invoke<Row[]>('fetch_rows', {id, offset, limit, sort})
+export function fetchRows(id: string, offset: number, limit: number, view: ViewSpec) {
+    return invoke<Row[]>('fetch_rows', {id, offset, limit, view})
+}
+
+/** Rows left after the view's filters and search. */
+export function countRows(id: string, view: ViewSpec) {
+    return invoke<number>('count_rows', {id, view})
 }
 
 export function relationStats(id: string) {

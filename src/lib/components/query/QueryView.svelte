@@ -1,5 +1,5 @@
 <script lang="ts">
-    import {cancelQuery, closeRelation, errorMessage, fetchRows, isEngineError, runQuery} from '$lib/engine'
+    import {cancelQuery, closeRelation, errorMessage, fetchRows, isEngineError, runQuery, sortedView} from '$lib/engine'
     import {dataStore} from '$lib/stores/dataStore.svelte'
     import {tooltipStore} from '$lib/stores/tooltipStore.svelte'
     import SqlEditor from '$lib/components/SqlEditor.svelte'
@@ -174,7 +174,7 @@
                 if (!target.id) await closeRelation(info.id).catch(() => {})
                 return
             }
-            const rows = await fetchRows(info.id, 0, 100, [])
+            const rows = await fetchRows(info.id, 0, 100, sortedView([]))
             if (!isOpen()) {
                 if (!target.id) await closeRelation(info.id).catch(() => {})
                 return

@@ -6,6 +6,7 @@ use crate::engine::error::{EngineError, EngineResult, ErrorKind};
 use crate::engine::export::ExportFormat;
 use crate::engine::query::QueryTarget;
 use crate::engine::stats::{ColumnStats, HistogramData};
+use crate::engine::view::ViewSpec;
 use crate::engine::{Engine, RelationInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,9 +70,14 @@ pub async fn fetch_rows(
     id: String,
     offset: u64,
     limit: u64,
-    sort: Vec<SortKey>,
+    view: ViewSpec,
 ) -> EngineResult<Vec<Vec<Option<String>>>> {
-    blocking(&engine, move |e| e.fetch_rows(&id, offset, limit, &sort)).await
+    blocking(&engine, move |e| e.fetch_rows(&id, offset, limit, &view)).await
+}
+
+#[tauri::command]
+pub async fn count_rows(engine: EngineState<'_>, id: String, view: ViewSpec) -> EngineResult<u64> {
+    blocking(&engine, move |e| e.count_rows(&id, &view)).await
 }
 
 #[tauri::command]
