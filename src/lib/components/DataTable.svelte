@@ -15,6 +15,7 @@
   import { onMount, untrack } from 'svelte'
   import QueryGuide from '$lib/components/query/QueryGuide.svelte'
   import TableToolbar from '$lib/components/TableToolbar.svelte'
+  import FilterPopover from '$lib/components/FilterPopover.svelte'
   import { displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
 
   // Externalized icons as Svelte components
@@ -251,10 +252,34 @@
     return sort ? sort.ascending : null
   }
 
-  function openFilter(column: string, anchor: HTMLElement) {
-    // Filter popover: Task 6
-    void column
-    void anchor
+  // Filter popover for one column; hidden columns can be filtered from their chip.
+  let filterTarget = $state<{ column: ColumnInfo; anchor: HTMLElement } | null>(null)
+
+  // The popover closes itself on pointerdown outside it; a click on the same
+  // anchor right after that is the user closing it, not reopening it.
+  let filterClosed: { anchor: HTMLElement; at: number } | null = null
+
+  function openFilter(name: string, anchor: HTMLElement) {
+    const column = data?.info.columns.find((c) => c.name === name)
+    if (!column) return
+    if (filterClosed?.anchor === anchor && performance.now() - filterClosed.at < 400) return
+    filterTarget = { column, anchor }
+  }
+
+  function closeFilter() {
+    if (filterTarget) filterClosed = { anchor: filterTarget.anchor, at: performance.now() }
+    filterTarget = null
+  }
+
+  function hasFilter(name: string): boolean {
+    return view.filters.some((f) => f.column === name)
+  }
+
+  function filterFromMenu() {
+    const i = contextMenu.colIndex
+    const name = i !== undefined ? columns[i]?.name : undefined
+    closeContextMenu()
+    if (name && i !== undefined && headerCells[i]) openFilter(name, headerCells[i])
   }
 
   function openColumns(anchor: HTMLElement) {
@@ -458,7 +483,7 @@
 
   async function handleHeaderClick(event: MouseEvent, colIndex: number) {
     // Don't trigger if clicking on sort buttons or resize handle
-    if ((event.target as HTMLElement).closest('.sort-button, .resize-handle')) {
+    if ((event.target as HTMLElement).closest('.sort-button, .resize-handle, .filter-button')) {
       return
     }
 
@@ -791,6 +816,22 @@
                           onmouseleave={() => tooltipStore.hide()}
                           >{column.dtype}</span
                         >
+                        <button
+                          type="button"
+                          class="filter-button"
+                          class:filter-active={hasFilter(column.name)}
+                          title="Filter"
+                          aria-label={`Filter ${column.name}`}
+                          tabindex="-1"
+                          onclick={(e) => {
+                            e.stopPropagation()
+                            openFilter(column.name, e.currentTarget)
+                          }}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 4h18l-7 8.5V19l-4 2v-8.5z" />
+                          </svg>
+                        </button>
                       </div>
                     {/key}
                   </div>
@@ -948,6 +989,9 @@
           Copy Table
         </button>
       {:else}
+        <button class="context-menu-item" onclick={filterFromMenu} role="menuitem">
+          Filter…
+        </button>
         <button
           class="context-menu-item"
           onclick={copyColumnName}
@@ -1136,6 +1180,16 @@
 </div>
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+{#if filterTarget}
+  {#key filterTarget}
+    <FilterPopover
+      column={filterTarget.column}
+      anchor={filterTarget.anchor}
+      onClose={closeFilter}
+    />
+  {/key}
+{/if}
+
 <svelte:window onclick={closeContextMenu} onblur={closeStatsPopover} />
 
 <style>
@@ -1315,6 +1369,34 @@
 
   .dtype-icon {
     flex-shrink: 0;
+  }
+
+  .filter-button {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    margin-left: auto;
+    padding: 0.1rem 0.2rem;
+    border: none;
+    border-radius: 0.2rem;
+    background: none;
+    color: var(--ink-4);
+    cursor: pointer;
+    opacity: 0;
+
+    &:hover {
+      background: var(--surface-5);
+      color: var(--ink-5);
+    }
+
+    &.filter-active {
+      opacity: 1;
+      color: var(--accent);
+    }
+  }
+
+  .header-cell:hover .filter-button {
+    opacity: 1;
   }
 
   .primary-color {
