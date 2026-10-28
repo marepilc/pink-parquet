@@ -221,14 +221,19 @@ impl Engine {
             [],
             |row| row.get(0),
         )?;
+        let null_count = Some(metadata::null_count(&conn, &rel, &columns)?);
+        let file_meta = match &rel.path {
+            Some(path) => Some(metadata::file_meta(&conn, path)?),
+            None => None,
+        };
         Ok(RelationInfo {
             id: rel.id,
             name: rel.name,
             kind: rel.kind,
             columns,
             row_count: row_count as u64,
-            null_count: None,
-            file_meta: None,
+            null_count,
+            file_meta,
         })
     }
 
