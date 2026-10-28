@@ -8,7 +8,7 @@ This is an improved version of the [pink-parquet](https://github.com/marepilc/pi
 - **Backend**: Tauri 2 with Rust
 - **Build Tool**: Vite 7.2.7
 - **Styling**: Tailwind CSS 4.1.18
-- **Data Processing**: Polars 0.44 (Rust DataFrame library)
+- **Data Processing**: DuckDB (bundled via the `duckdb` crate; Parquet, CSV/TSV, JSON/NDJSON)
 - **TypeScript**: ~5.6.2
 
 ## Reference Application
@@ -20,7 +20,7 @@ Original application: [pink-parquet](https://github.com/marepilc/pink-parquet) (
 - ✅ Custom title bar with window controls on Windows (minimize, maximize, close)
 - ✅ Native system title bar on macOS and Linux for better OS integration
 - ✅ File upload via file dialog or drag-and-drop
-- ✅ Parquet file reading using Polars
+- ✅ Parquet, CSV and JSON reading using DuckDB
 - ✅ Basic data display (file info, columns, data preview)
 - ✅ Footer with file path and close button
 - ✅ Reactive state management using Svelte 5 runes
@@ -38,7 +38,7 @@ Original application: [pink-parquet](https://github.com/marepilc/pink-parquet) (
 ### SQL Query Support
 
 - Add SQL query functionality for Parquet files
-- Use Polars SQL capabilities on the Rust backend
+- SQL runs on DuckDB (DuckDB dialect); results are materialized as tables in the `results` schema
 - Query editor component in the UI
 - Display query results in the same table component
 
@@ -101,7 +101,7 @@ src-tauri/
 
 1. ✅ Custom title bar with styled window controls (circular buttons with pulse effects)
 2. ✅ File upload component with drag-and-drop support
-3. ✅ Parquet file reading on Rust backend using Polars
+3. ✅ File reading on Rust backend using DuckDB (`src-tauri/src/engine/`)
 4. ✅ Basic data display with file info, columns, and preview
 5. ✅ Reactive state management using Svelte 5 runes
 
@@ -112,3 +112,10 @@ src-tauri/
 3. Improve table performance for large datasets
 4. Add column sorting, filtering
 5. Add data type indicators and column statistics
+
+## Data Engine
+
+- `src-tauri/src/engine/` holds a Tauri-independent `Engine` over one in-memory DuckDB database. Open files are views in `main`, query results are tables in `results` (plus a view in `main`), sort caches are tables in `cache`.
+- The frontend reaches it only through `src/lib/engine.ts` (relation-based commands: `open_file`, `run_query`, `fetch_rows`, ...). Design: `docs/superpowers/specs/2026-10-28-duckdb-engine-design.md`.
+- Never validate user SQL with `Connection::prepare`: with several statements duckdb-rs executes all but the last. `query.rs` parses with `json_serialize_sql` first.
+- Backend tests: `cd src-tauri && cargo test`. Sample data for manual testing: `PP_SAMPLE_DIR=<dir> cargo test make_sample_data -- --ignored`.

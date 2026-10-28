@@ -26,3 +26,21 @@ pub fn write_fixture_with(path: &Path, select_sql: &str, options: &str) {
     conn.execute_batch(&format!("COPY ({select_sql}) TO {target} {options}"))
         .unwrap();
 }
+
+/// Writes sample files for manual testing into `$PP_SAMPLE_DIR`:
+/// `PP_SAMPLE_DIR=/some/dir cargo test make_sample_data -- --ignored`
+#[test]
+#[ignore]
+fn make_sample_data() {
+    let dir = PathBuf::from(std::env::var("PP_SAMPLE_DIR").expect("set PP_SAMPLE_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = "SELECT range AS id, range * 0.5 AS price, \
+        CASE WHEN range % 1000 = 0 THEN 'nan'::DOUBLE ELSE random() END AS score, \
+        'customer_' || (range % 5000) AS customer, DATE '2020-01-01' + (range % 2000)::INTEGER AS day, \
+        [range % 3, range % 7] AS tags, {'a': range % 10, 'b': 'x'} AS info, \
+        CASE WHEN range % 17 = 0 THEN NULL ELSE encode('bin' || range % 9) END AS raw \
+        FROM range(1000000)";
+    write_fixture(&dir, "big.parquet", big);
+    write_fixture(&dir, "big.csv", &format!("SELECT id, price, customer, day FROM ({big}) LIMIT 200000"));
+    write_fixture(&dir, "customers.json", "SELECT 'customer_' || range AS customer, range % 4 AS tier FROM range(5000)");
+}
