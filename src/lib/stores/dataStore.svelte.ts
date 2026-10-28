@@ -1,10 +1,12 @@
 import {invoke} from '@tauri-apps/api/core'
+import {message} from '@tauri-apps/plugin-dialog'
 import {
     cancelQuery,
     closeRelation,
     countRows,
     describeRelation,
     fetchRows,
+    isEngineError,
     isSupportedDataFile,
     openFile,
     renameRelation,
@@ -22,6 +24,8 @@ export interface TableData {
     rows: Row[]
     /** Rows after filters and search; null when the view does not narrow rows. */
     filteredCount: number | null
+    /** View the rows were read with; the table renders headers from it. */
+    view: ViewState
 }
 
 export type SortState = SortKey
@@ -71,6 +75,9 @@ let sqlEditorHeight = $state<number>(0)
 const queryListeners = new Set<() => void>()
 const viewListeners = new Set<(sessionId: string) => void>()
 
+// Latest read per tab: a read superseded by a newer one of the same tab is dropped.
+const readGenerations = new Map<string, number>()
+
 /** First page of `info` in the given view, with the filtered count when the view narrows rows. */
 async function firstPage(info: RelationInfo, sort: SortKey[], view: ViewState): Promise<TableData> {
     const spec = buildViewSpec(info.columns, sort, view)
@@ -78,7 +85,11 @@ async function firstPage(info: RelationInfo, sort: SortKey[], view: ViewState): 
         fetchRows(info.id, 0, FIRST_PAGE, spec),
         isFiltered(view) ? countRows(info.id, spec) : Promise.resolve(null),
     ])
-    return {info, rows, filteredCount}
+    return {info, rows, filteredCount, view}
+}
+
+function isEmptyView(view: ViewState): boolean {
+    return !isFiltered(view) && view.hidden.length === 0 && view.pinned.length === 0
 }
 
 export const dataStore = {
@@ -230,6 +241,44 @@ export const dataStore = {
         if (!session) return
         session.view = state
         viewListeners.forEach((cb) => cb(sessionId))
+    },
+    /** Checker that stays true until a newer read of the tab starts. */
+    watchRead(sessionId: string): () => boolean {
+        const n = readGenerations.get(sessionId) ?? 0
+        return () => (readGenerations.get(sessionId) ?? 0) === n
+    },
+    /**
+     * Reads the tab's first page in `view`. Returns null when a newer read of
+     * the tab started meanwhile. If the view no longer fits the data (a
+     * column changed type, say), the page is read without it and the tab's
+     * view is cleared.
+     */
+    async firstPageForTab(
+        sessionId: string,
+        info: RelationInfo,
+        sort: SortKey[],
+        view: ViewState,
+    ): Promise<TableData | null> {
+        readGenerations.set(sessionId, (readGenerations.get(sessionId) ?? 0) + 1)
+        const isCurrent = this.watchRead(sessionId)
+        let page: TableData
+        try {
+            page = await firstPage(info, sort, view)
+        } catch (error) {
+            if (!isCurrent()) return null
+            const misfit = isEngineError(error) && (error.kind === 'unsupported' || error.kind === 'not_found')
+            if (!misfit || isEmptyView(view)) throw error
+            page = await firstPage(info, sort, emptyViewState())
+            if (!isCurrent()) return null
+            const session = sessions.find((s) => s.id === sessionId)
+            if (session) session.view = page.view
+            message(`Filters and column choices were cleared: ${errorMessage(error)}`, {
+                title: 'View reset',
+                kind: 'warning',
+            }).catch(() => {})
+            return page
+        }
+        return isCurrent() ? page : null
     },
     onViewChange(cb: (sessionId: string) => void) {
         viewListeners.add(cb)
@@ -755,7 +804,8 @@ export const dataStore = {
             const names = new Set(info.columns.map((c) => c.name))
             session.sortStates = session.sortStates.filter((s) => names.has(s.column))
             session.view = pruneViewState(session.view, info.columns)
-            this.setData(await firstPage(info, session.sortStates, session.view), sessionId, false)
+            const page = await this.firstPageForTab(sessionId, info, session.sortStates, session.view)
+            if (page) this.setData(page, sessionId, false)
 
             if (gotoFn) await gotoFn('/app')
 

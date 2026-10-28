@@ -177,18 +177,20 @@
             }
             // A re-run keeps the tab's filters and column choices that still
             // apply; its sort is reset.
-            const view = isFileTab ? emptyViewState() : pruneViewState(session.view, info.columns)
-            const data = await dataStore.firstPage(info, [], view)
+            const data = isFileTab
+                ? await dataStore.firstPage(info, [], emptyViewState())
+                : await dataStore.firstPageForTab(session.id, info, [], pruneViewState(session.view, info.columns))
             if (!isOpen()) {
                 if (!target.id) await closeRelation(info.id).catch(() => {})
                 return
             }
             dataStore.setLoading(false, session.id, true)
+            if (!data) return
             if (isFileTab) {
                 dataStore.addQuerySession(q, data, undefined, label)
             } else {
                 session.sortStates = []
-                session.view = view
+                session.view = data.view
                 dataStore.addQuerySession(q, data, session.id, label)
             }
         } catch (error) {

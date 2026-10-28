@@ -33,20 +33,49 @@ export function buildViewSpec(columns: ColumnInfo[], sort: SortKey[], state: Vie
     }
 }
 
-/** Drops filters, hidden and pinned entries for columns that no longer exist. */
+const RANGE_KINDS: ColumnInfo['kind'][] = ['integer', 'float', 'decimal', 'temporal']
+
+/** Whether a column takes a from/to range filter. */
+export function isRangeKind(column: ColumnInfo): boolean {
+    return RANGE_KINDS.includes(column.kind)
+}
+
+/**
+ * Fits the view to new columns: drops entries for columns that no longer
+ * exist, range filters on columns that are no longer numeric or temporal,
+ * and a hidden list that would hide every column.
+ */
 export function pruneViewState(state: ViewState, columns: ColumnInfo[]): ViewState {
-    const names = new Set(columns.map((c) => c.name))
+    const byName = new Map(columns.map((c) => [c.name, c]))
+    const hidden = state.hidden.filter((n) => byName.has(n))
     return {
-        filters: state.filters.filter((f) => names.has(f.column)),
+        filters: state.filters.filter((f) => {
+            const column = byName.get(f.column)
+            return column !== undefined && (f.op !== 'between' || isRangeKind(column))
+        }),
         search: state.search,
-        hidden: state.hidden.filter((n) => names.has(n)),
-        pinned: state.pinned.filter((n) => names.has(n)),
+        hidden: hidden.length < columns.length ? hidden : [],
+        pinned: state.pinned.filter((n) => byName.has(n)),
     }
 }
 
 /** True when the rows are narrowed (filters or search), not just reshaped. */
 export function isFiltered(state: ViewState): boolean {
     return state.filters.length > 0 || state.search.trim() !== ''
+}
+
+/** "12,340 of 1,000,000 rows and 5 of 8 columns", or null when nothing is left out. */
+export function narrowedSummary(
+    rows: number,
+    totalRows: number,
+    columns: number,
+    totalColumns: number,
+): string | null {
+    const n = (v: number) => v.toLocaleString('en-US')
+    const parts: string[] = []
+    if (rows < totalRows) parts.push(`${n(rows)} of ${n(totalRows)} rows`)
+    if (columns < totalColumns) parts.push(`${n(columns)} of ${n(totalColumns)} columns`)
+    return parts.length > 0 ? parts.join(' and ') : null
 }
 
 export function chipLabel(filter: Filter): string {
@@ -113,7 +142,7 @@ export function draftFromFilter(filter?: Filter): FilterDraft {
  * Precedence: contains text, then ticked values, then range, then NULL mode.
  */
 export function filterFromDraft(column: string, draft: FilterDraft): Filter | null {
-    if (draft.contains !== '') return {column, op: 'contains', text: draft.contains}
+    if (draft.contains.trim() !== '') return {column, op: 'contains', text: draft.contains}
     if (draft.values !== null) return {column, op: 'in', values: [...draft.values]}
     const min = draft.min.trim()
     const max = draft.max.trim()

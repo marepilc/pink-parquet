@@ -9,6 +9,7 @@ import {
     filterFromDraft,
     hiddenChipLabel,
     isFiltered,
+    narrowedSummary,
     pruneViewState,
     searchChipLabel,
     splitMatches,
@@ -98,6 +99,22 @@ describe('pruneViewState', () => {
     })
 })
 
+describe('pruneViewState after a type change', () => {
+    it('drops range filters on columns that are no longer numeric or temporal', () => {
+        const filters: Filter[] = [
+            {column: 'customer', op: 'between', min: '1'},
+            {column: 'price', op: 'between', max: '5'},
+            {column: 'customer', op: 'contains', text: 'a'},
+        ]
+        expect(pruneViewState(state({filters}), columns).filters).toEqual([filters[1], filters[2]])
+    })
+
+    it('shows all columns when every remaining column would be hidden', () => {
+        const pruned = pruneViewState(state({hidden: ['id', 'price', 'customer', 'day']}), columns)
+        expect(pruned.hidden).toEqual([])
+    })
+})
+
 describe('isFiltered', () => {
     it('is true for filters or a non-blank search', () => {
         expect(isFiltered(emptyViewState())).toBe(false)
@@ -138,6 +155,11 @@ describe('filter drafts', () => {
         expect(filterFromDraft('c', draft({nullMode: 'none'}))).toEqual({column: 'c', op: 'not_null'})
     })
 
+    it('ignores a whitespace-only contains text but keeps spaces in a real one', () => {
+        expect(filterFromDraft('c', draft({contains: '   '}))).toBeNull()
+        expect(filterFromDraft('c', draft({contains: ' a b'}))).toEqual({column: 'c', op: 'contains', text: ' a b'})
+    })
+
     it('trims range bounds and drops blank ones', () => {
         expect(filterFromDraft('c', draft({min: ' ', max: ' 5 '}))).toEqual({column: 'c', op: 'between', max: '5'})
     })
@@ -158,5 +180,14 @@ describe('splitMatches', () => {
 
     it('returns one plain part for a blank term', () => {
         expect(splitMatches('abc', '  ')).toEqual([{text: 'abc', match: false}])
+    })
+})
+
+describe('narrowedSummary', () => {
+    it('describes what a view leaves out', () => {
+        expect(narrowedSummary(12340, 1000000, 5, 8)).toBe('12,340 of 1,000,000 rows and 5 of 8 columns')
+        expect(narrowedSummary(12340, 1000000, 8, 8)).toBe('12,340 of 1,000,000 rows')
+        expect(narrowedSummary(10, 10, 5, 8)).toBe('5 of 8 columns')
+        expect(narrowedSummary(10, 10, 8, 8)).toBeNull()
     })
 })

@@ -11,7 +11,7 @@
     const unfilteredRows = $derived(dataStore.unfilteredRows)
     const filtered = $derived(dataStore.data?.filteredCount != null)
     const hiddenCount = $derived(
-        columns.filter((c) => dataStore.activeSession?.view.hidden.includes(c.name)).length
+        columns.filter((c) => dataStore.data?.view.hidden.includes(c.name)).length
     )
     const columnsText = $derived(
         hiddenCount > 0

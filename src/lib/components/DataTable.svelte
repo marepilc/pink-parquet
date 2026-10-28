@@ -27,11 +27,14 @@
   const MAX_COL_WIDTH_PERCENT = 0.8 // Max 80% of window width
 
   const data = $derived(dataStore.data)
+  // The tab's view, which edits change, and the view the shown rows were read
+  // with; headers, highlights and pins follow the rows until the new page arrives.
   const view = $derived(dataStore.activeSession?.view ?? emptyViewState())
+  const shown = $derived(data?.view ?? emptyViewState())
   // Visible columns in display order; rows come back in the same order.
-  const columns = $derived(displayColumns(data?.info.columns || [], view))
-  const filtered = $derived(isFiltered(view))
-  const highlight = $derived(view.search.trim())
+  const columns = $derived(displayColumns(data?.info.columns || [], shown))
+  const filtered = $derived(isFiltered(shown))
+  const highlight = $derived(shown.search.trim())
   const rows = $derived(data?.rows || [])
 
   const totalRows = $derived(dataStore.totalRows)
@@ -275,7 +278,7 @@
 
   // Pinned columns come first in `columns`; each sticks at the summed width
   // of the pinned columns before it, measured from the rendered header.
-  const pinnedCount = $derived(columns.filter((c) => view.pinned.includes(c.name)).length)
+  const pinnedCount = $derived(columns.filter((c) => shown.pinned.includes(c.name)).length)
   let pinnedLeft = $state<number[]>([])
 
   $effect(() => {
@@ -308,14 +311,9 @@
   }
 
 
-  // Bumped by every reload; reads started for an older view are dropped,
-  // including their errors (their cache may be gone by now).
-  let readGeneration = 0
-
   async function reloadData() {
     const session = dataStore.activeSession
     if (!session) return
-    const generation = ++readGeneration
 
     // Reset scroll position when reloading data (e.g. after sort change)
     if (tableContainer) {
@@ -329,11 +327,10 @@
     dataStore.setLoading(true, session.id, isQuery)
 
     try {
-      const page = await dataStore.firstPage(current.info, session.sortStates, session.view)
-      if (generation !== readGeneration) return
-      dataStore.setData(page, session.id, isQuery)
+      // Null when a newer read of this tab superseded this one.
+      const page = await dataStore.firstPageForTab(session.id, current.info, session.sortStates, session.view)
+      if (page) dataStore.setData(page, session.id, isQuery)
     } catch (error) {
-      if (generation !== readGeneration) return
       console.error('Error reloading data:', error)
       dataStore.setError(errorMessage(error), session.id)
     }
@@ -346,12 +343,12 @@
     const relationId = dataStore.displayRelationId(session)
     if (!relationId) return
     const isQuery = shouldUseSqlQuery(session)
-    const generation = readGeneration
+    const isCurrent = dataStore.watchRead(session.id)
     dataStore.setLoadingMore(true, session.id, isQuery)
 
     try {
       const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, dataStore.viewSpec(session))
-      if (generation !== readGeneration) {
+      if (!isCurrent()) {
         dataStore.setLoadingMore(false, session.id, isQuery)
         return
       }
@@ -622,7 +619,10 @@
 
   onMount(() => {
     const offView = dataStore.onViewChange((sessionId) => {
-      if (sessionId === dataStore.activeSessionId) reloadData()
+      if (sessionId !== dataStore.activeSessionId) return
+      // The stats popover points at a column index of the old view.
+      closeStatsPopover()
+      reloadData()
     })
     // After mount and when columns rendered, measure natural header widths
     // Defer to the next microtask / paint without making the function async

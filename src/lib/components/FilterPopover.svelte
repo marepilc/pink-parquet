@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte'
   import { dataStore } from '$lib/stores/dataStore.svelte'
   import { columnValues, countRows, errorMessage, type ColumnInfo, type ValueCount } from '$lib/engine'
-  import { buildViewSpec, draftFromFilter, filterFromDraft, type FilterDraft } from '$lib/view'
+  import { buildViewSpec, draftFromFilter, filterFromDraft, isRangeKind, type FilterDraft } from '$lib/view'
   import { placePopover } from '$lib/popover'
 
   let {
@@ -16,7 +16,7 @@
 
   const session = dataStore.activeSession
   const current = $derived(session?.view.filters.find((f) => f.column === column.name))
-  const isRange = $derived(['integer', 'float', 'decimal', 'temporal'].includes(column.kind))
+  const isRange = $derived(isRangeKind(column))
   const isNumeric = $derived(column.kind !== 'temporal' && isRange)
   const isBoolean = $derived(column.kind === 'boolean')
   const isDate = $derived(column.dtype.toUpperCase() === 'DATE')
@@ -37,6 +37,10 @@
   const candidate = $derived(filterFromDraft(column.name, draft))
   const canApply = $derived(candidate !== null && !minInvalid && !maxInvalid && !applying)
   const ticked = $derived(new Set(draft.values ?? []))
+  // NULL mode counts only when no range, value or contains condition is set.
+  const nullModeUnused = $derived(
+    draft.contains.trim() !== '' || draft.values !== null || draft.min.trim() !== '' || draft.max.trim() !== ''
+  )
 
   async function loadValues() {
     const relationId = dataStore.displayRelationId()
@@ -110,7 +114,9 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    if (event.key === 'Enter' && (event.target as HTMLElement).tagName === 'INPUT') {
+    const target = event.target as HTMLElement
+    // Enter in the value finder only searches the list.
+    if (event.key === 'Enter' && target.tagName === 'INPUT' && !target.classList.contains('list-filter')) {
       event.preventDefault()
       apply()
     }
@@ -179,7 +185,7 @@
         </label>
       {/if}
 
-      <div class="values" class:dimmed={draft.contains !== ''}>
+      <div class="values" class:dimmed={draft.contains.trim() !== ''}>
         {#if !isBoolean}
           <input
             class="list-filter"
@@ -212,12 +218,19 @@
       </div>
     {/if}
 
-    <fieldset class="null-mode">
+    <fieldset class="null-mode" disabled={nullModeUnused}>
       <legend>NULL</legend>
       <label><input type="radio" value="all" bind:group={draft.nullMode} /> all</label>
       <label><input type="radio" value="only" bind:group={draft.nullMode} /> only NULL</label>
       <label><input type="radio" value="none" bind:group={draft.nullMode} /> no NULL</label>
     </fieldset>
+    {#if nullModeUnused}
+      <div class="hint">
+        {isRange
+          ? 'NULL mode applies when no range is set; a range excludes NULL.'
+          : 'NULL mode applies when nothing else is set. To include NULL, tick it in the list.'}
+      </div>
+    {/if}
 
     {#if error}
       <div class="message">{error}</div>
@@ -387,6 +400,10 @@
   .count {
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+  }
+
+  .null-mode:disabled {
+    opacity: 0.5;
   }
 
   .null-mode {
