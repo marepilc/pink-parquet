@@ -9,9 +9,8 @@
     let {visible = false} = $props<{ visible?: boolean }>()
     let isMacOS = $state(false)
 
-    onMount(async () => {
-        const osType = await type()
-        isMacOS = osType === 'macos'
+    onMount(() => {
+        isMacOS = type() === 'macos'
         return dataStore.onQueryRequest(runSql)
     })
 
@@ -156,11 +155,12 @@
         const q = (dataStore.currentQuery || '').trim()
         if (!q) return
 
-        const label =
-            session.isQueryEditor || session.isQueryResult
-                ? session.name
-                : dataStore.nextQueryResultsName()
-        const target = session.queryRelationId ? {id: session.queryRelationId} : {name: label}
+        // SQL run from a file tab opens a new results tab; editor and result
+        // tabs show their own result.
+        const isFileTab = !session.isQueryEditor && !session.isQueryResult
+        const label = isFileTab ? dataStore.nextQueryResultsName() : session.name
+        const target =
+            !isFileTab && session.queryRelationId ? {id: session.queryRelationId} : {name: label}
         const runId = crypto.randomUUID()
         session.runId = runId
         dataStore.setLoading(true, session.id, true)
@@ -179,9 +179,13 @@
                 if (!target.id) await closeRelation(info.id).catch(() => {})
                 return
             }
-            session.sortStates = []
-            dataStore.addQuerySession(q, {info, rows}, session.id, label)
             dataStore.setLoading(false, session.id, true)
+            if (isFileTab) {
+                dataStore.addQuerySession(q, {info, rows}, undefined, label)
+            } else {
+                session.sortStates = []
+                dataStore.addQuerySession(q, {info, rows}, session.id, label)
+            }
         } catch (error) {
             if (isEngineError(error) && error.kind === 'cancelled') {
                 dataStore.setLoading(false, session.id, true)

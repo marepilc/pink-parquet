@@ -29,10 +29,11 @@
     import {HighlightStyle, indentUnit, syntaxHighlighting} from '@codemirror/language'
     import {tags as t} from '@lezer/highlight'
 
-    const PolarsSQL = SQLDialect.define({
+    // DuckDB's SQL is close to PostgreSQL's; add its own clauses and common functions.
+    const DuckDBSQL = SQLDialect.define({
         ...PostgreSQL.spec,
-        keywords: (PostgreSQL.spec.keywords || '') + ' starts_with ends_with contains regexp_like ilike rank dense_rank row_number lag lead recursive',
-        builtin: (PostgreSQL.spec.builtin || '') + ' starts_with ends_with contains regexp_like ilike rank dense_rank row_number lag lead',
+        keywords: (PostgreSQL.spec.keywords || '') + ' qualify pivot unpivot summarize describe exclude replace columns asof positional anti semi sample recursive ilike glob',
+        builtin: (PostgreSQL.spec.builtin || '') + ' starts_with ends_with contains regexp_matches ilike rank dense_rank row_number lag lead read_parquet read_csv read_csv_auto read_json read_json_auto list_value struct_pack strftime strptime date_trunc epoch_ms approx_count_distinct quantile_cont arg_max arg_min',
     })
 
     let {
@@ -188,7 +189,7 @@
                     from,
                     to,
                     severity: 'warning',
-                    message: 'Use single quotes for string literals in Polars SQL',
+                    message: 'Double quotes mean an identifier in DuckDB SQL; use single quotes for strings',
                 })
             }
             return diags
@@ -266,7 +267,7 @@
                 },
             ]),
             sql({
-                dialect: PolarsSQL,
+                dialect: DuckDBSQL,
             }),
             EditorView.lineWrapping,
             completionComp.of(

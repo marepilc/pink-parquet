@@ -419,13 +419,6 @@ export const dataStore = {
         const existingSession = sessions.find((s) => s.id === id)
 
         if (existingSession) {
-            // Keep the editor name if it's already an editor
-            if (!existingSession.isQueryEditor && !existingSession.isQueryResult) {
-                const label = name || this.nextQueryResultsName()
-                existingSession.name = label
-                existingSession.originalName = label
-            }
-
             existingSession.rawData = data
             existingSession.queryRelationId = data.info.id
             existingSession.baseColumns = data.info.columns
@@ -483,6 +476,10 @@ export const dataStore = {
             const removed = sessions[index]
             const path = removed.path
             sessions.splice(index, 1)
+            if (activeSessionId === id) {
+                activeSessionId =
+                    sessions.length > 0 ? sessions[sessions.length - 1].id : null
+            }
 
             if (removed.runId) {
                 await cancelQuery(removed.runId).catch((e) => console.error('Failed to cancel query:', e))
@@ -491,10 +488,6 @@ export const dataStore = {
                 if (relationId) {
                     await closeRelation(relationId).catch((e) => console.error('Failed to close relation:', e))
                 }
-            }
-            if (activeSessionId === id) {
-                activeSessionId =
-                    sessions.length > 0 ? sessions[sessions.length - 1].id : null
             }
 
             // Stop watching the file if no other session is using it

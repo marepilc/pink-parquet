@@ -122,13 +122,16 @@ export function columnHistogram(id: string, column: string, bins?: number) {
     return invoke<HistogramData>('column_histogram', {id, column, bins: bins ?? null})
 }
 
-export function exportRelation(
-    id: string,
-    path: string,
-    format: 'parquet' | 'csv',
-    sort: SortKey[]
-) {
-    return invoke<void>('export_relation', {id, path, format, sort})
+export const EXPORT_EXTENSIONS = ['parquet', 'csv', 'tsv', 'json']
+
+/** Writes the relation to `path`; the format follows the file extension. */
+export function exportRelation(id: string, path: string, sort: SortKey[]) {
+    return invoke<void>('export_relation', {id, path, format: null, sort})
+}
+
+/** Files the OS asked to open before the frontend was listening. */
+export function takeOpenFiles() {
+    return invoke<string[]>('take_open_files')
 }
 
 export function copyRelationTsv(id: string, sort: SortKey[]) {

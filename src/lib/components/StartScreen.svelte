@@ -6,7 +6,7 @@
     <div class="content">
         <div class="heading">
             <h1>What are we querying today?</h1>
-            <p>Parquet and CSV files today. DuckDB, Delta Lake and PostgreSQL are coming in v3.</p>
+            <p>Parquet, CSV and JSON files today. Delta Lake and PostgreSQL are coming in v3.</p>
         </div>
 
         <div class="drop-zone">
@@ -20,7 +20,7 @@
             </span>
             <div class="drop-text">
                 <span class="drop-title">Drop a file anywhere in the window</span>
-                <span class="drop-hint">Parquet · CSV · SQL</span>
+                <span class="drop-hint">Parquet · CSV · TSV · JSON · SQL</span>
             </div>
             <button type="button" class="open-btn" onclick={openDataFiles}>
                 Open file… <kbd>Ctrl O</kbd>
@@ -29,7 +29,7 @@
 
         <div class="shortcuts">
             <span><kbd>Ctrl O</kbd> open file</span>
-            <span><kbd>Ctrl S</kbd> save as Parquet or CSV</span>
+            <span><kbd>Ctrl S</kbd> save as Parquet, CSV, TSV or JSON</span>
             <span><kbd>F5</kbd> run query</span>
         </div>
     </div>

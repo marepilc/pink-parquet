@@ -1,7 +1,7 @@
-import {open, save} from '@tauri-apps/plugin-dialog'
+import {message, open, save} from '@tauri-apps/plugin-dialog'
 import {goto} from '$app/navigation'
 import {dataStore} from '$lib/stores/dataStore.svelte'
-import {errorMessage, exportRelation, SUPPORTED_EXTENSIONS} from '$lib/engine'
+import {errorMessage, EXPORT_EXTENSIONS, exportRelation, SUPPORTED_EXTENSIONS} from '$lib/engine'
 
 export async function loadDataFile(filePath: string, forceReload: boolean = false) {
     await dataStore.loadParquetFile(filePath, forceReload, goto)
@@ -64,28 +64,27 @@ export async function saveActiveAs() {
         const filePath = await save({
             defaultPath: defaultSavePath(),
             filters: [
-                {
-                    name: 'Parquet',
-                    extensions: ['parquet'],
-                },
-                {
-                    name: 'CSV',
-                    extensions: ['csv'],
-                },
+                {name: 'Parquet', extensions: ['parquet']},
+                {name: 'CSV', extensions: ['csv']},
+                {name: 'TSV', extensions: ['tsv']},
+                {name: 'JSON', extensions: ['json']},
             ],
         })
 
         if (filePath) {
-            const format = filePath.toLowerCase().endsWith('.csv') ? 'csv' : 'parquet'
-            await exportRelation(relationId, filePath, format, dataStore.sortStates)
+            // Some file dialogs do not add the extension of the chosen filter
+            const ext = filePath.split('.').pop()?.toLowerCase() || ''
+            const target = EXPORT_EXTENSIONS.includes(ext) ? filePath : `${filePath}.parquet`
+            await exportRelation(relationId, target, dataStore.sortStates)
 
             // If the saved file is already open in any session, reload that session
-            const existingSession = dataStore.sessions.find((s) => s.path === filePath)
+            const existingSession = dataStore.sessions.find((s) => s.path === target)
             if (existingSession) {
-                await loadDataFile(filePath, true)
+                await loadDataFile(target, true)
             }
         }
     } catch (error) {
         console.error('Error saving file:', errorMessage(error))
+        await message(errorMessage(error), {title: 'Save as', kind: 'error'})
     }
 }

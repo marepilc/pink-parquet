@@ -1,16 +1,16 @@
 # Pink Parquet
 
-**Pink Parquet** is a lightweight, high-performance Parquet file viewer and explorer. It provides a clean, modern
-interface for analyzing Parquet data using powerful SQL queries and seamless file management.
+**Pink Parquet** is a lightweight, high-performance viewer and explorer for Parquet, CSV/TSV and JSON files. It
+provides a clean, modern interface for analyzing data using powerful SQL queries and seamless file management.
 
 ### Key Features
 
-- **Blazing Fast**: Powered by [Polars](https://pola.rs/), the fastest DataFrame library, for near-instant data loading
-  and processing.
-- **SQL Explorer**: Full SQL support for querying your data. Filter, aggregate, and join multiple Parquet files
-  effortlessly.
-- **Multi-File Sessions**: Open multiple Parquet files in tabs. Each file is automatically registered as a table in the
-  SQL engine.
+- **Blazing Fast**: Powered by [DuckDB](https://duckdb.org/). Parquet files are read on demand, so even large files open
+  instantly; long queries can be stopped.
+- **SQL Explorer**: Full DuckDB SQL for querying your data. Filter, aggregate, and join multiple files effortlessly, and
+  query earlier results by their tab name.
+- **Multi-File Sessions**: Open multiple files in tabs. Each file is automatically registered as a table in the SQL
+  engine.
 - **Smart Autocomplete**: SQL editor with context-aware completion for SQL keywords, table names, and column names.
 - **In-Depth Metadata**: View detailed file statistics including row counts, schema details, compression types, and row
   group information.
@@ -24,7 +24,7 @@ interface for analyzing Parquet data using powerful SQL queries and seamless fil
   beautiful UI.
 - **Backend**: [Rust](https://www.rust-lang.org/) with [Tauri](https://tauri.app/) for secure and efficient desktop
   integration.
-- **Data Engine**: [Polars](https://github.com/pola-rs/polars) for high-performance data manipulation and SQL execution.
+- **Data Engine**: [DuckDB](https://github.com/duckdb/duckdb), embedded, for reading files and running SQL.
 
 ### Screenshot
 

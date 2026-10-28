@@ -113,7 +113,6 @@
 <style>
     :global([data-tauri-drag-region]) {
         -webkit-app-region: drag;
-        app-region: drag;
     }
 
     #title-bar-container {
@@ -168,7 +167,6 @@
 
     .no-drag {
         -webkit-app-region: no-drag;
-        app-region: no-drag;
     }
 </style>
 

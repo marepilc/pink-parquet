@@ -13,7 +13,7 @@
     import {goto} from '$app/navigation'
     import type {UnlistenFn} from '@tauri-apps/api/event'
     import {loadDataFile, openDataFiles, saveActiveAs} from '$lib/fileActions'
-    import {isSupportedDataFile, resetEngine, type FileChangedPayload} from '$lib/engine'
+    import {isSupportedDataFile, resetEngine, takeOpenFiles, type FileChangedPayload} from '$lib/engine'
     import {type} from '@tauri-apps/plugin-os'
 
     interface Props {
@@ -124,6 +124,12 @@
                 loadParquetFile(filePath)
             }
         })
+        // Files passed on the command line before we were listening
+        for (const filePath of await takeOpenFiles().catch(() => [] as string[])) {
+            if (isDataFile(filePath)) {
+                await loadParquetFile(filePath)
+            }
+        }
 
         unlistenFileChanged = await listen<FileChangedPayload>('file-changed', async (event) => {
             const {path, relation_ids} = event.payload
