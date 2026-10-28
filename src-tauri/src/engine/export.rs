@@ -1,0 +1,167 @@
+//! Writing relations to files and to the clipboard.
+
+use super::catalog::{quote_literal, SortKey};
+use super::error::{EngineError, EngineResult, ErrorKind};
+use super::fetch::select_list;
+use super::Engine;
+use serde::Deserialize;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const TSV_ROW_LIMIT: u64 = 200_000;
+
+static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Parquet,
+    Csv,
+}
+
+impl Engine {
+    /// Writes the relation to `path`. The data goes to a temporary file next
+    /// to it first, so overwriting a file that is open as a source is safe.
+    pub fn export_relation(
+        &self,
+        id: &str,
+        path: &str,
+        format: ExportFormat,
+        sort: &[SortKey],
+    ) -> EngineResult<()> {
+        let rel = self.relation(id)?;
+        if let Some(parent) = Path::new(path).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let source = self.sorted_source(&rel, sort)?;
+        let tmp = format!(
+            "{path}.tmp-{}-{}",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+        );
+        let options = match format {
+            ExportFormat::Parquet => "(FORMAT parquet)",
+            ExportFormat::Csv => "(FORMAT csv, HEADER true)",
+        };
+        let conn = self.conn()?;
+        let written = conn.execute_batch(&format!(
+            "COPY (SELECT * FROM {source}) TO {} {options}",
+            quote_literal(&tmp)
+        ));
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        self.invalidate_path(path);
+        Ok(())
+    }
+
+    /// The relation as tab-separated text with a header row; NULL becomes an
+    /// empty field.
+    pub fn copy_relation_tsv(&self, id: &str, sort: &[SortKey]) -> EngineResult<String> {
+        let rel = self.relation(id)?;
+        let conn = self.conn()?;
+        let row_count: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM {}", rel.qualified()),
+            [],
+            |row| row.get(0),
+        )?;
+        if row_count as u64 > TSV_ROW_LIMIT {
+            return Err(EngineError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "Table has {row_count} rows; copying is limited to 200,000 rows. Use Save instead."
+                ),
+            ));
+        }
+
+        let columns = self.columns(&conn, &rel)?;
+        let source = self.sorted_source(&rel, sort)?;
+        let mut stmt = conn.prepare(&format!("SELECT {} FROM {source}", select_list(&columns)))?;
+        let width = columns.len();
+        let mut lines = vec![columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join("\t")];
+        let rows = stmt.query_map([], |row| {
+            (0..width)
+                .map(|i| row.get::<_, Option<String>>(i).map(Option::unwrap_or_default))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        for row in rows {
+            lines.push(row?.join("\t"));
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::catalog::SortKey;
+    use super::super::error::ErrorKind;
+    use super::super::test_support::write_fixture;
+    use super::super::Engine;
+    use super::*;
+
+    fn desc() -> Vec<SortKey> {
+        vec![SortKey { column: "i".into(), ascending: false }]
+    }
+
+    #[test]
+    fn export_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let q = engine.run_query("SELECT range AS i FROM range(10)", "r", None).unwrap();
+        for (file, format) in [("out.parquet", ExportFormat::Parquet), ("out.csv", ExportFormat::Csv)] {
+            let path = dir.path().join("sub").join(file);
+            let path = path.to_string_lossy().to_string();
+            engine.export_relation(&q.id, &path, format, &desc()).unwrap();
+            let info = engine.open_file(&path).unwrap();
+            assert_eq!(info.row_count, 10, "{file}");
+            assert_eq!(engine.fetch_rows(&info.id, 0, 1, &[]).unwrap()[0][0].as_deref(), Some("9"));
+        }
+    }
+
+    #[test]
+    fn export_over_open_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_fixture(dir.path(), "t.parquet", "SELECT range AS i FROM range(10)");
+        let path = path.to_string_lossy().to_string();
+        let engine = Engine::new(None).unwrap();
+        let info = engine.open_file(&path).unwrap();
+        engine.export_relation(&info.id, &path, ExportFormat::Parquet, &desc()).unwrap();
+
+        assert_eq!(engine.describe_relation(&info.id).unwrap().row_count, 10);
+        assert_eq!(engine.fetch_rows(&info.id, 0, 1, &[]).unwrap()[0][0].as_deref(), Some("9"));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn tsv_copy() {
+        let engine = Engine::new(None).unwrap();
+        let q = engine
+            .run_query(
+                "SELECT range AS i, CASE WHEN range = 1 THEN NULL ELSE 'x' || range END AS s FROM range(3)",
+                "r",
+                None,
+            )
+            .unwrap();
+        let tsv = engine.copy_relation_tsv(&q.id, &[]).unwrap();
+        assert_eq!(tsv, "i\ts\n0\tx0\n1\t\n2\tx2");
+    }
+
+    #[test]
+    fn tsv_limit() {
+        let engine = Engine::new(None).unwrap();
+        let q = engine.run_query("SELECT range AS i FROM range(200001)", "r", None).unwrap();
+        let err = engine.copy_relation_tsv(&q.id, &[]).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unsupported);
+        assert!(err.message.contains("200,000"), "{}", err.message);
+    }
+}
