@@ -1,6 +1,14 @@
 <script lang="ts">
-    import {invoke} from '@tauri-apps/api/core'
   import { dataStore } from '$lib/stores/dataStore.svelte'
+  import {
+    columnHistogram,
+    copyRelationTsv,
+    errorMessage,
+    fetchRows,
+    relationStats,
+    type ColumnInfo,
+    type Row,
+  } from '$lib/engine'
   import { tooltipStore } from '$lib/stores/tooltipStore.svelte'
   import { onMount, untrack } from 'svelte'
   import QueryGuide from '$lib/components/query/QueryGuide.svelte'
@@ -23,27 +31,33 @@
   import DtypeTimeIcon from '$lib/components/icons/DtypeTime.svelte'
   import DtypeCalendarIcon from '$lib/components/icons/DtypeCalendar.svelte'
 
-  function dtypeIcon(dtype: string) {
-    const lc = (dtype || '').toLowerCase()
-    if (lc.includes('categorical')) return DtypeCategoricalIcon
-    if (lc.includes('datetime')) return DtypeDatetimeIcon
-    if (lc.includes('duration')) return DtypeDurationIcon
-    if (lc.includes('enum')) return DtypeEnumIcon
-    if (lc.includes('array')) return DtypeArrayIcon
-    if (lc.includes('list')) return DtypeListIcon
-    if (lc.includes('struct')) return DtypeStructIcon
-    if (lc.includes('time') && !lc.includes('datetime')) return DtypeTimeIcon
-    if (lc.includes('calendar')) return DtypeCalendarIcon
-    if (lc.includes('int')) return DtypeIntIcon
-    if (lc.includes('float') || lc.includes('double') || lc.includes('decimal'))
-      return DtypeFloatIcon
-    if (lc.includes('bool')) return DtypeBoolIcon
-    if (lc.includes('date')) return DtypeDateIcon
-    if (lc.includes('str') || lc.includes('char') || lc.includes('utf'))
-      return DtypeStringIcon
-    if (lc.includes('bin')) return DtypeBinaryIcon
-    if (lc.includes('null')) return DtypeNullIcon
-    return DtypeStringIcon
+  function dtypeIcon(column: ColumnInfo) {
+    const t = column.dtype.toUpperCase()
+    switch (column.kind) {
+      case 'integer':
+        return DtypeIntIcon
+      case 'float':
+      case 'decimal':
+        return DtypeFloatIcon
+      case 'boolean':
+        return DtypeBoolIcon
+      case 'binary':
+        return DtypeBinaryIcon
+      case 'string':
+        return t.startsWith('ENUM') ? DtypeEnumIcon : DtypeStringIcon
+      case 'temporal':
+        if (t === 'DATE') return DtypeDateIcon
+        if (t === 'INTERVAL') return DtypeDurationIcon
+        if (t.startsWith('TIMESTAMP')) return DtypeDatetimeIcon
+        if (t.startsWith('TIME')) return DtypeTimeIcon
+        return DtypeCalendarIcon
+      case 'nested':
+        if (t.startsWith('STRUCT') || t.startsWith('MAP') || t.startsWith('UNION'))
+          return DtypeStructIcon
+        return /\[\d+\]$/.test(t) ? DtypeArrayIcon : DtypeListIcon
+      default:
+        return t === '"NULL"' || t === 'NULL' ? DtypeNullIcon : DtypeStringIcon
+    }
   }
 
   let tableContainer: HTMLDivElement | undefined = $state()
@@ -52,7 +66,7 @@
   const MAX_COL_WIDTH_PERCENT = 0.8 // Max 80% of window width
 
   const data = $derived(dataStore.data)
-  const columns = $derived(data?.columns || [])
+  const columns = $derived(data?.info.columns || [])
   const rows = $derived(data?.rows || [])
 
   const totalRows = $derived(dataStore.totalRows)
@@ -250,36 +264,17 @@
     }
 
     const isQuery = shouldUseSqlQuery(session)
+    const current = dataStore.data
+    const relationId = dataStore.displayRelationId(session)
+    if (!relationId || !current) return
     dataStore.setLoading(true, undefined, isQuery)
 
     try {
-      const sorting = !isQuery && sortStates.length > 0 ? sortStates : null
-
-      let newData: any
-      if (isQuery && dataStore.currentQuery) {
-        const tableNames = dataStore.getTableNames()
-        const queryResults = dataStore.getQueryResults()
-
-        newData = await invoke('execute_sql', {
-          activeFilePath: session.path || session.id,
-          allFiles: dataStore.sessions.filter((s) => s.path).map((s) => s.path!),
-          tableNames,
-          query: dataStore.currentQuery,
-          queryResults,
-          offset: 0,
-          limit: BATCH_SIZE,
-        })
-      } else if (session.path) {
-        newData = await invoke('get_data', {
-          filePath: session.path,
-          sorting,
-        })
-      }
-
-      dataStore.setData(newData as any, undefined, isQuery)
+      const newRows = await fetchRows(relationId, 0, BATCH_SIZE, sortStates)
+      dataStore.setData({ info: current.info, rows: newRows }, undefined, isQuery)
     } catch (error) {
       console.error('Error reloading data:', error)
-      dataStore.setError(String(error))
+      dataStore.setError(errorMessage(error))
     }
   }
 
@@ -287,36 +282,13 @@
     const session = dataStore.activeSession
     if (isLoadingMore || !hasMoreRows || !session) return
 
+    const relationId = dataStore.displayRelationId(session)
+    if (!relationId) return
     const isQuery = shouldUseSqlQuery(session)
     dataStore.setLoadingMore(true, undefined, isQuery)
 
     try {
-      const sorting = !isQuery && sortStates.length > 0 ? sortStates : null
-
-      let newRows: string[][]
-      if (isQuery && dataStore.currentQuery) {
-        const tableNames = dataStore.getTableNames()
-        const queryResults = dataStore.getQueryResults()
-
-        newRows = await invoke<string[][]>('get_more_sql_rows', {
-          allFiles: dataStore.sessions.filter((s) => s.path).map((s) => s.path!),
-          tableNames,
-          query: dataStore.currentQuery,
-          queryResults,
-          offset: loadedRows,
-          limit: BATCH_SIZE,
-        })
-      } else if (session.path) {
-        newRows = await invoke<string[][]>('get_more_rows', {
-          filePath: session.path,
-          offset: loadedRows,
-          limit: BATCH_SIZE,
-          sorting,
-        })
-      } else {
-        newRows = []
-      }
-
+      const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, sortStates)
       dataStore.appendRows(newRows, undefined, isQuery)
     } catch (error) {
       console.error('Error loading more rows:', error)
@@ -413,14 +385,18 @@
       contextMenu.colIndex !== undefined
     ) {
       const value = rows[contextMenu.rowIndex][contextMenu.colIndex]
-      await navigator.clipboard.writeText(value)
+      await navigator.clipboard.writeText(value ?? '')
     }
     closeContextMenu()
   }
 
+  function rowToTsv(row: Row): string {
+    return row.map((v) => v ?? '').join('\t')
+  }
+
   async function copyRow() {
     if (contextMenu.rowIndex !== undefined) {
-      const rowData = rows[contextMenu.rowIndex].join('\t')
+      const rowData = rowToTsv(rows[contextMenu.rowIndex])
       await navigator.clipboard.writeText(rowData)
     }
     closeContextMenu()
@@ -428,12 +404,14 @@
 
   async function copyTable() {
     try {
-      const tableData = await invoke<string>('copy_full_table')
+      const relationId = dataStore.displayRelationId()
+      if (!relationId) throw new Error('No data loaded')
+      const tableData = await copyRelationTsv(relationId, sortStates)
       await navigator.clipboard.writeText(tableData)
     } catch (error) {
-      console.error('Error copying table:', error)
+      console.error('Error copying table:', errorMessage(error))
       // Fallback to copying loaded rows if a backend fails
-      const tableData = rows.map((row) => row.join('\t')).join('\n')
+      const tableData = rows.map(rowToTsv).join('\n')
       await navigator.clipboard.writeText(tableData)
     }
     closeContextMenu()
@@ -512,33 +490,12 @@
 
     // Fetch statistics for this column
     try {
-      if (!dataStore.activeSession?.path) return
+      const relationId = dataStore.displayRelationId()
+      if (!relationId) return
       const columnName = columns[colIndex]?.name
       if (!columnName) return
 
-      const isQuery = dataStore.isSqlTabActive && dataStore.isQueryMode
-
-      // Fetch basic statistics
-      let allStats: Record<string, Record<string, any>>
-
-      if (isQuery && dataStore.currentQuery) {
-        // For SQL queries, use the cached query result
-        allStats = await invoke<Record<string, Record<string, any>>>(
-          'get_query_statistics',
-          {
-            query: dataStore.currentQuery,
-          }
-        )
-      } else {
-        // For regular files, load from file path
-        allStats = await invoke<Record<string, Record<string, any>>>(
-          'get_statistics',
-          {
-            filePath: dataStore.activeSession.path,
-          }
-        )
-      }
-
+      const allStats = await relationStats(relationId)
       if (allStats[columnName]) {
         statsPopover.stats = allStats[columnName]
       }
@@ -546,33 +503,9 @@
       // Fetch histogram for numeric columns
       if (isNumericColumn(colIndex)) {
         try {
-          if (isQuery && dataStore.currentQuery) {
-            // For SQL queries, use the cached query result
-            statsPopover.histogram = await invoke<{
-              bins: number[]
-              counts: number[]
-              min: number
-              max: number
-            }>('get_query_column_histogram', {
-              query: dataStore.currentQuery,
-              columnName,
-              numBins: 20,
-            })
-          } else {
-            // For regular files, load from file path
-            statsPopover.histogram = await invoke<{
-              bins: number[]
-              counts: number[]
-              min: number
-              max: number
-            }>('get_column_histogram', {
-              filePath: dataStore.activeSession.path,
-              columnName,
-              numBins: 20,
-            })
-          }
+          statsPopover.histogram = await columnHistogram(relationId, columnName, 20)
         } catch (histError) {
-          console.error('Error fetching histogram:', histError)
+          console.error('Error fetching histogram:', errorMessage(histError))
           statsPopover.histogram = null
         }
       }
@@ -598,12 +531,8 @@
   }
 
   function isNumericColumn(colIndex: number): boolean {
-    const dtype = columns[colIndex]?.dtype?.toLowerCase() || ''
-    return (
-      dtype.includes('int') ||
-      dtype.includes('float') ||
-      dtype.includes('double')
-    )
+    const kind = columns[colIndex]?.kind
+    return kind === 'integer' || kind === 'float' || kind === 'decimal'
   }
 
   function handleScroll() {
@@ -811,7 +740,7 @@
                       >
                     </div>
                     {#key column.dtype}
-                      {@const IconComponent = dtypeIcon(column.dtype)}
+                      {@const IconComponent = dtypeIcon(column)}
                       <div class="column-dtype">
                         <span class="dtype-icon primary-color">
                           <IconComponent size={18} className="dtype-icon-svg" />
@@ -902,19 +831,23 @@
                   <td
                     class="data-cell"
                     style={`min-width:${MIN_COL_WIDTH}px`}
-                    onmouseenter={(e) => tooltipStore.show(e.currentTarget, cell, e.clientX, e.clientY)}
+                    onmouseenter={(e) => tooltipStore.show(e.currentTarget, cell ?? 'NULL', e.clientX, e.clientY)}
                     onmousemove={(e) => {
                       if (tooltipStore.visible) {
                         tooltipStore.hide()
                       } else {
-                        tooltipStore.show(e.currentTarget, cell, e.clientX, e.clientY)
+                        tooltipStore.show(e.currentTarget, cell ?? 'NULL', e.clientX, e.clientY)
                       }
                     }}
                     onmouseleave={() => tooltipStore.hide()}
                     oncontextmenu={(e) =>
                       handleCellContextMenu(e, index, colIndex)}
                   >
-                    {cell}
+                    {#if cell === null}
+                      <span class="null-cell">NULL</span>
+                    {:else}
+                      {cell}
+                    {/if}
                   </td>
                 {/each}
               </tr>
@@ -1058,8 +991,7 @@
         {@const sortedStats = statsOrder
           .filter((key) => key in statsPopover.stats)
           .map((key) => [key, statsPopover.stats[key]])}
-        {@const isIntegerColumn =
-          col?.dtype?.toLowerCase().includes('int') || false}
+        {@const isIntegerColumn = col?.kind === 'integer'}
         <div class="stats-content">
           {#each sortedStats as [key, value]}
             {@const isNullValues = key === 'null_values'}
@@ -1270,6 +1202,11 @@
     box-shadow:
       0 4px 6px -1px rgba(0, 0, 0, 0.1),
       0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  }
+
+  .null-cell {
+    color: var(--text-dim);
+    font-style: italic;
   }
 
   .header-cell {

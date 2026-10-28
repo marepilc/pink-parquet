@@ -11,15 +11,10 @@
     })
 
     const availableTables = $derived(
-        dataStore.sessions
-            .filter((s) => s.path || s.isQueryResult)
-            .map((session) => {
-                const tableName = dataStore.sanitizeTableName(session.name)
-                return {
-                    tableName,
-                    columns: session.baseColumns || session.rawData?.columns || [],
-                }
-            })
+        dataStore.relationTables().map((table) => ({
+            tableName: table.name,
+            columns: table.columns,
+        }))
     )
 </script>
 

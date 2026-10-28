@@ -1,7 +1,7 @@
-import {invoke} from '@tauri-apps/api/core'
 import {open, save} from '@tauri-apps/plugin-dialog'
 import {goto} from '$app/navigation'
 import {dataStore} from '$lib/stores/dataStore.svelte'
+import {errorMessage, exportRelation, SUPPORTED_EXTENSIONS} from '$lib/engine'
 
 export async function loadDataFile(filePath: string, forceReload: boolean = false) {
     await dataStore.loadParquetFile(filePath, forceReload, goto)
@@ -14,7 +14,7 @@ export async function openDataFiles() {
             filters: [
                 {
                     name: 'Data Files',
-                    extensions: ['parquet', 'csv'],
+                    extensions: SUPPORTED_EXTENSIONS,
                 },
             ],
         })
@@ -57,7 +57,8 @@ function defaultSavePath(): string | undefined {
 }
 
 export async function saveActiveAs() {
-    if (!dataStore.data) return
+    const relationId = dataStore.displayRelationId()
+    if (!dataStore.data || !relationId) return
 
     try {
         const filePath = await save({
@@ -75,8 +76,8 @@ export async function saveActiveAs() {
         })
 
         if (filePath) {
-            const command = filePath.toLowerCase().endsWith('.csv') ? 'save_csv' : 'save_parquet'
-            await invoke(command, {filePath})
+            const format = filePath.toLowerCase().endsWith('.csv') ? 'csv' : 'parquet'
+            await exportRelation(relationId, filePath, format, dataStore.sortStates)
 
             // If the saved file is already open in any session, reload that session
             const existingSession = dataStore.sessions.find((s) => s.path === filePath)
@@ -85,6 +86,6 @@ export async function saveActiveAs() {
             }
         }
     } catch (error) {
-        console.error('Error saving file:', error)
+        console.error('Error saving file:', errorMessage(error))
     }
 }

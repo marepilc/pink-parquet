@@ -6,7 +6,7 @@
 
     let engineVersion = $state<string | null>(null)
 
-    const columns = $derived(dataStore.data?.columns || [])
+    const columns = $derived(dataStore.data?.info.columns || [])
     const totalRows = $derived(dataStore.totalRows)
     const loadedRows = $derived(dataStore.loadedRows)
 
@@ -30,12 +30,12 @@
     })
 
     function formatDataHealth(): string {
-        if (!dataStore.metadata) return '-'
+        if (dataStore.nullCount === null) return '-'
 
         const totalCells = totalRows * columns.length
         if (totalCells === 0) return '0%'
 
-        const totalNulls = dataStore.metadata.total_nulls || 0
+        const totalNulls = dataStore.nullCount
         const filledCells = totalCells - totalNulls
         const healthPercent = (filledCells / totalCells) * 100
 
@@ -75,12 +75,14 @@
 
     {#if dataStore.data}
         <span>{totalRows.toLocaleString()} rows × {columns.length} columns</span>
-        {#if dataStore.metadata && !dataStore.isSqlTabActive}
-            <span>{formatFileSize(dataStore.metadata.size)}</span>
+        {#if dataStore.fileMeta && !dataStore.isSqlTabActive}
+            <span>{formatFileSize(dataStore.fileMeta.size)}</span>
         {/if}
-        {#if dataStore.metadata}
+        {#if dataStore.nullCount !== null}
             <span>data health {formatDataHealth()}</span>
-            <span>{dataStore.metadata.compression}</span>
+        {/if}
+        {#if dataStore.fileMeta?.compression}
+            <span>{dataStore.fileMeta.compression}</span>
         {/if}
         <span>loaded {loadedRows.toLocaleString()} of {totalRows.toLocaleString()}</span>
     {/if}

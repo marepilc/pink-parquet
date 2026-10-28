@@ -1,38 +1,37 @@
 import {invoke} from '@tauri-apps/api/core'
+import {
+    cancelQuery,
+    closeRelation,
+    describeRelation,
+    fetchRows,
+    isSupportedDataFile,
+    openFile,
+    renameRelation,
+    type ColumnInfo,
+    type RelationInfo,
+    type Row,
+    type SortKey,
+    errorMessage,
+} from '$lib/engine'
 
-export interface ColumnInfo {
-    name: string
-    dtype: string
+export interface TableData {
+    info: RelationInfo
+    rows: Row[]
 }
 
-export interface MetadataInfo {
-    name: string
-    created: string | null
-    modified: string | null
-    size: number
-    row_groups: number
-    compression: string
-    total_nulls: number
-}
+export type SortState = SortKey
 
-export interface ParquetData {
-    shape: [number, number]
-    columns: ColumnInfo[]
-    rows: string[][]
-    metadata?: MetadataInfo
-}
-
-export interface SortState {
-    column: string
-    ascending: boolean
-}
+const FIRST_PAGE = 100
 
 export interface FileSession {
     id: string
     path: string | null
     name: string
-    rawData: ParquetData | null
-    queryData: ParquetData | null
+    rawData: TableData | null
+    queryData: TableData | null
+    fileRelationId: string | null
+    queryRelationId: string | null
+    runId: string | null
     loadingRaw: boolean
     loadingQuery: boolean
     loadingMoreRaw: boolean
@@ -182,18 +181,21 @@ export const dataStore = {
             session.tableLayout = value
         }
     },
-    get metadata() {
-        const session = this.activeSession
-        if (!session) return null
-        return (
-            this.usesSqlStorage(session)
-                ? session.queryData?.metadata
-                : session.rawData?.metadata
-        ) || null
+    get fileMeta() {
+        return this.data?.info.file_meta || null
+    },
+    get nullCount() {
+        return this.data?.info.null_count ?? null
     },
     get totalRows() {
-        const d = this.data
-        return d?.shape[0] || 0
+        return this.data?.info.row_count || 0
+    },
+    displayRelationId(target?: FileSession | null): string | null {
+        const session = target === undefined ? this.activeSession : target
+        if (!session) return null
+        return session.isQueryResult || this.usesSqlStorage(session)
+            ? session.queryRelationId
+            : session.fileRelationId
     },
     get loadedRows() {
         const d = this.data
@@ -233,23 +235,6 @@ export const dataStore = {
             sanitized = '_' + sanitized
         }
         return sanitized || 'table'
-    },
-
-    getTableNames(): Record<string, string> {
-        return Object.fromEntries(
-            sessions
-                .filter((s) => s.path || s.isQueryResult)
-                .map((s) => [s.path || s.id, this.sanitizeTableName(s.name)])
-        )
-    },
-
-    getQueryResults(): { name: string; query: string }[] {
-        return sessions
-            .filter((s) => s.isQueryResult && s.lastSuccessfulQuery)
-            .map((s) => ({
-                name: this.sanitizeTableName(s.name),
-                query: s.lastSuccessfulQuery!,
-            }))
     },
 
     async checkUpdates() {
@@ -335,6 +320,9 @@ export const dataStore = {
             name,
             rawData: null,
             queryData: null,
+            fileRelationId: null,
+            queryRelationId: null,
+            runId: null,
             loadingRaw: false,
             loadingQuery: false,
             loadingMoreRaw: false,
@@ -374,6 +362,9 @@ export const dataStore = {
             name,
             rawData: null,
             queryData: null,
+            fileRelationId: null,
+            queryRelationId: null,
+            runId: null,
             loadingRaw: false,
             loadingQuery: false,
             loadingMoreRaw: false,
@@ -398,26 +389,46 @@ export const dataStore = {
         return id
     },
 
-    addQuerySession(query: string, data: ParquetData, sessionId?: string) {
+    /** SQL tables the open tabs expose: one entry per relation. */
+    relationTables(): { name: string; columns: ColumnInfo[] }[] {
+        const seen = new Map<string, { name: string; columns: ColumnInfo[] }>()
+        for (const session of sessions) {
+            session.dataTag
+            for (const data of [session.rawData, session.queryData]) {
+                if (data && !seen.has(data.info.id)) {
+                    seen.set(data.info.id, {name: data.info.name, columns: data.info.columns})
+                }
+            }
+        }
+        return [...seen.values()]
+    },
+
+    nextQueryResultsName(): string {
+        // Generate unique name query1 results, query2 results, ...
+        let index = 1
+        let name = `query${index} results`
+        while (sessions.some((s) => s.name === name)) {
+            index++
+            name = `query${index} results`
+        }
+        return name
+    },
+
+    addQuerySession(query: string, data: TableData, sessionId?: string, name?: string) {
         const id = sessionId || crypto.randomUUID()
         const existingSession = sessions.find((s) => s.id === id)
 
         if (existingSession) {
             // Keep the editor name if it's already an editor
-            if (!existingSession.isQueryEditor) {
-                // Generate unique name query1 results, query2 results, ...
-                let index = 1
-                let name = `query${index} results`
-                while (sessions.some((s) => s.name === name)) {
-                    index++
-                    name = `query${index} results`
-                }
-                existingSession.name = name
-                existingSession.originalName = name
+            if (!existingSession.isQueryEditor && !existingSession.isQueryResult) {
+                const label = name || this.nextQueryResultsName()
+                existingSession.name = label
+                existingSession.originalName = label
             }
 
             existingSession.rawData = data
-            existingSession.baseColumns = data.columns
+            existingSession.queryRelationId = data.info.id
+            existingSession.baseColumns = data.info.columns
             existingSession.sqlQuery = query
             existingSession.lastSuccessfulQuery = query
             existingSession.isQueryResult = true
@@ -431,26 +442,23 @@ export const dataStore = {
             return id
         }
 
-        // Generate unique name query1 results, query2 results, ...
-        let index = 1
-        let name = `query${index} results`
-        while (sessions.some((s) => s.name === name)) {
-            index++
-            name = `query${index} results`
-        }
+        const label = name || this.nextQueryResultsName()
 
         const newSession: FileSession = {
             id,
             path: null,
-            name,
+            name: label,
             rawData: data,
             queryData: null,
+            fileRelationId: null,
+            queryRelationId: data.info.id,
+            runId: null,
             loadingRaw: false,
             loadingQuery: false,
             loadingMoreRaw: false,
             loadingMoreQuery: false,
             error: null,
-            baseColumns: data.columns,
+            baseColumns: data.info.columns,
             columnWidths: {},
             sortStates: [],
             tableLayout: 'auto',
@@ -460,7 +468,7 @@ export const dataStore = {
             isQueryEditor: false,
             sqlQuery: query,
             lastSuccessfulQuery: query,
-            originalName: name,
+            originalName: label,
         }
 
         sessions.push(newSession)
@@ -472,8 +480,18 @@ export const dataStore = {
     async removeSession(id: string) {
         const index = sessions.findIndex((s) => s.id === id)
         if (index !== -1) {
-            const path = sessions[index].path
+            const removed = sessions[index]
+            const path = removed.path
             sessions.splice(index, 1)
+
+            if (removed.runId) {
+                await cancelQuery(removed.runId).catch((e) => console.error('Failed to cancel query:', e))
+            }
+            for (const relationId of [removed.queryRelationId, removed.fileRelationId]) {
+                if (relationId) {
+                    await closeRelation(relationId).catch((e) => console.error('Failed to close relation:', e))
+                }
+            }
             if (activeSessionId === id) {
                 activeSessionId =
                     sessions.length > 0 ? sessions[sessions.length - 1].id : null
@@ -481,7 +499,7 @@ export const dataStore = {
 
             // Stop watching the file if no other session is using it
             const otherSessionUsingFile = sessions.some((s) => s.path === path)
-            if (path && !otherSessionUsingFile && path.toLowerCase().endsWith('.parquet')) {
+            if (path && !otherSessionUsingFile) {
                 try {
                     await invoke('stop_watching', {filePath: path})
                 } catch (e) {
@@ -491,7 +509,7 @@ export const dataStore = {
         }
     },
 
-    setData(newData: ParquetData, sessionId?: string, isSqlResult?: boolean) {
+    setData(newData: TableData, sessionId?: string, isSqlResult?: boolean) {
         const session = sessionId
             ? sessions.find((s) => s.id === sessionId)
             : this.activeSession
@@ -512,7 +530,7 @@ export const dataStore = {
                     session.sqlQuery === null ||
                     session.sqlQuery.trim().length === 0
                 ) {
-                    session.baseColumns = newData.columns
+                    session.baseColumns = newData.info.columns
                 }
                 session.error = null
                 session.dataTag++
@@ -543,7 +561,7 @@ export const dataStore = {
         }
     },
 
-    appendRows(newRows: string[][], sessionId?: string, isSql?: boolean) {
+    appendRows(newRows: Row[], sessionId?: string, isSql?: boolean) {
         const session = sessionId
             ? sessions.find((s) => s.id === sessionId)
             : this.activeSession
@@ -630,10 +648,25 @@ export const dataStore = {
         }
     },
 
-    renameSession(id: string, newName: string) {
+    async renameSession(id: string, newName: string) {
         const session = sessions.find((s) => s.id === id)
         if (session) {
             session.name = newName
+            const relationId =
+                session.isQueryResult || session.isQueryEditor
+                    ? session.queryRelationId
+                    : session.fileRelationId
+            if (relationId) {
+                try {
+                    const info = await renameRelation(relationId, newName)
+                    for (const data of [session.rawData, session.queryData]) {
+                        if (data?.info.id === info.id) data.info = info
+                    }
+                    session.dataTag++
+                } catch (e) {
+                    console.error('Failed to rename relation:', e)
+                }
+            }
         }
     },
 
@@ -671,21 +704,22 @@ export const dataStore = {
         this.setLoading(true, sessionId, false)
 
         try {
-            const data = await invoke('get_data', {
-                filePath,
-                sorting: null,
-            })
-            this.setData(data as any, sessionId, false)
+            const session = sessions.find((s) => s.id === sessionId)!
+            const info = session.fileRelationId
+                ? await describeRelation(session.fileRelationId)
+                : await openFile(filePath)
+            session.fileRelationId = info.id
+            const rows = await fetchRows(info.id, 0, FIRST_PAGE, session.sortStates)
+            this.setData({info, rows}, sessionId, false)
 
             if (gotoFn) await gotoFn('/app')
 
-            // Start watching the file for changes (only for Parquet files)
-            if (filePath.toLowerCase().endsWith('.parquet')) {
+            if (isSupportedDataFile(filePath)) {
                 await invoke('start_watching', {filePath})
             }
         } catch (error) {
             console.error('Error loading data file:', error)
-            this.setError(String(error), sessionId)
+            this.setError(errorMessage(error), sessionId)
         }
     },
 

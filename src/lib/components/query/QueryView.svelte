@@ -1,5 +1,5 @@
 <script lang="ts">
-    import {invoke} from '@tauri-apps/api/core'
+    import {cancelQuery, errorMessage, fetchRows, isEngineError, runQuery} from '$lib/engine'
     import {dataStore} from '$lib/stores/dataStore.svelte'
     import {tooltipStore} from '$lib/stores/tooltipStore.svelte'
     import SqlEditor from '$lib/components/SqlEditor.svelte'
@@ -83,15 +83,12 @@
         const tableToColumns: Record<string, string[]> = {}
         const aliasToTable: Record<string, string> = {}
 
-        dataStore.sessions
-            .filter((s) => s.path || s.isQueryResult)
-            .forEach((session) => {
-                const name = dataStore.sanitizeTableName(session.name)
+        dataStore.relationTables()
+            .forEach((table) => {
+                const name = table.name
                 tableCompletions.push({label: name, type: 'class'})
 
-                const cols = (session.baseColumns || session.rawData?.columns || []).map(
-                    (c) => c.name
-                )
+                const cols = table.columns.map((c) => c.name)
                 tableToColumns[name] = cols
                 cols.forEach((c) => {
                     columnNamesSet.add(c)
@@ -151,34 +148,46 @@
         )
     }
 
+    const isRunning = $derived(!!dataStore.activeSession?.runId)
+
     async function runSql() {
         const session = dataStore.activeSession
-        if (!session) return
+        if (!session || session.runId) return
         const q = (dataStore.currentQuery || '').trim()
         if (!q) return
 
+        const label =
+            session.isQueryEditor || session.isQueryResult
+                ? session.name
+                : dataStore.nextQueryResultsName()
+        const target = session.queryRelationId ? {id: session.queryRelationId} : {name: label}
+        const runId = crypto.randomUUID()
+        session.runId = runId
         dataStore.setLoading(true, session.id, true)
 
         try {
-            const tableNames = dataStore.getTableNames()
-            const queryResults = dataStore.getQueryResults()
-
-            const newData = await invoke('execute_sql', {
-                activeFilePath: session.path || session.id,
-                allFiles: dataStore.sessions.filter((s) => s.path).map((s) => s.path!),
-                tableNames,
-                query: q,
-                queryResults,
-                offset: 0,
-                limit: 100,
-            })
-
-            dataStore.addQuerySession(q, newData as any, session.id)
+            const info = await runQuery(q, runId, target)
+            const rows = await fetchRows(info.id, 0, 100, [])
+            session.sortStates = []
+            dataStore.addQuerySession(q, {info, rows}, session.id, label)
             dataStore.setLoading(false, session.id, true)
         } catch (error) {
-            console.error('QueryView: SQL execution failed', error)
-            dataStore.setError(String(error), session.id)
-            dataStore.setLoading(false, session.id, true)
+            if (isEngineError(error) && error.kind === 'cancelled') {
+                dataStore.setLoading(false, session.id, true)
+            } else {
+                console.error('QueryView: SQL execution failed', error)
+                dataStore.setError(errorMessage(error), session.id)
+                dataStore.setLoading(false, session.id, true)
+            }
+        } finally {
+            session.runId = null
+        }
+    }
+
+    async function stopSql() {
+        const runId = dataStore.activeSession?.runId
+        if (runId) {
+            await cancelQuery(runId).catch((e) => console.error('Failed to cancel query:', e))
         }
     }
 
@@ -216,15 +225,15 @@
         <div class="button-group">
             <button
                     class="run-button"
-                    onclick={runSql}
-                    onmouseenter={(e) => tooltipStore.show(e.currentTarget, `Run SQL (F5, Shift+Enter)`, e.clientX, e.clientY)}
+                    onclick={isRunning ? stopSql : runSql}
+                    onmouseenter={(e) => tooltipStore.show(e.currentTarget, isRunning ? 'Stop the running query' : `Run SQL (F5, Shift+Enter)`, e.clientX, e.clientY)}
                     onmousemove={() => {
                         if (tooltipStore.visible) {
                             tooltipStore.hide()
                         }
                     }}
                     onmouseleave={() => tooltipStore.hide()}
-            >Run
+            >{isRunning ? 'Stop' : 'Run'}
             </button>
             <button
                     class="clear-button"

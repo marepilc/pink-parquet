@@ -1,0 +1,136 @@
+import {invoke} from '@tauri-apps/api/core'
+
+// Typed wrappers for the backend data engine. All data-related invoke calls
+// go through this module.
+
+export type ColumnKind =
+    | 'integer'
+    | 'float'
+    | 'decimal'
+    | 'string'
+    | 'boolean'
+    | 'temporal'
+    | 'binary'
+    | 'nested'
+    | 'other'
+
+export interface ColumnInfo {
+    name: string
+    dtype: string
+    kind: ColumnKind
+}
+
+export interface FileMeta {
+    path: string
+    file_name: string
+    size: number
+    created: string | null
+    modified: string | null
+    row_groups: number | null
+    compression: string | null
+}
+
+export interface RelationInfo {
+    id: string
+    name: string
+    kind: 'file' | 'query'
+    columns: ColumnInfo[]
+    row_count: number
+    null_count: number | null
+    file_meta: FileMeta | null
+}
+
+export type Row = (string | null)[]
+
+export interface SortKey {
+    column: string
+    ascending: boolean
+}
+
+export interface EngineError {
+    kind: 'sql' | 'io' | 'unsupported' | 'not_found' | 'cancelled'
+    message: string
+}
+
+export interface QueryTarget {
+    id?: string
+    name?: string
+}
+
+export interface HistogramData {
+    bins: number[]
+    counts: number[]
+    min: number
+    max: number
+}
+
+export type ColumnStats = Record<string, number>
+
+export interface FileChangedPayload {
+    path: string
+    relation_ids: string[]
+}
+
+export const SUPPORTED_EXTENSIONS = ['parquet', 'csv', 'tsv', 'json', 'jsonl', 'ndjson']
+
+export function isSupportedDataFile(path: string): boolean {
+    const ext = path.split('.').pop()?.toLowerCase() || ''
+    return SUPPORTED_EXTENSIONS.includes(ext)
+}
+
+export function isEngineError(e: unknown): e is EngineError {
+    return typeof e === 'object' && e !== null && 'kind' in e && 'message' in e
+}
+
+export function errorMessage(e: unknown): string {
+    return isEngineError(e) ? e.message : String(e)
+}
+
+export function openFile(path: string) {
+    return invoke<RelationInfo>('open_file', {path})
+}
+
+export function runQuery(sql: string, runId: string, target?: QueryTarget) {
+    return invoke<RelationInfo>('run_query', {sql, runId, target: target ?? null})
+}
+
+export function cancelQuery(runId: string) {
+    return invoke<void>('cancel_query', {runId})
+}
+
+export function describeRelation(id: string) {
+    return invoke<RelationInfo>('describe_relation', {id})
+}
+
+export function renameRelation(id: string, name: string) {
+    return invoke<RelationInfo>('rename_relation', {id, name})
+}
+
+export function closeRelation(id: string) {
+    return invoke<void>('close_relation', {id})
+}
+
+export function fetchRows(id: string, offset: number, limit: number, sort: SortKey[]) {
+    return invoke<Row[]>('fetch_rows', {id, offset, limit, sort})
+}
+
+export function relationStats(id: string) {
+    return invoke<Record<string, ColumnStats>>('relation_stats', {id})
+}
+
+export function columnHistogram(id: string, column: string, bins?: number) {
+    return invoke<HistogramData>('column_histogram', {id, column, bins: bins ?? null})
+}
+
+export function exportRelation(
+    id: string,
+    path: string,
+    format: 'parquet' | 'csv',
+    sort: SortKey[]
+) {
+    return invoke<void>('export_relation', {id, path, format, sort})
+}
+
+export function copyRelationTsv(id: string, sort: SortKey[]) {
+    return invoke<string>('copy_relation_tsv', {id, sort})
+}

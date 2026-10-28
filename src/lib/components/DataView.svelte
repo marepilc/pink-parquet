@@ -22,9 +22,9 @@
                 <h2 class="section-title">File Information</h2>
                 <div class="info-grid">
                     <div class="info-label">Rows:</div>
-                    <div class="info-value">{data.shape[0].toLocaleString()}</div>
+                    <div class="info-value">{data.info.row_count.toLocaleString()}</div>
                     <div class="info-label">Columns:</div>
-                    <div class="info-value">{data.shape[1]}</div>
+                    <div class="info-value">{data.info.columns.length}</div>
                 </div>
             </div>
 
@@ -32,7 +32,7 @@
             <div class="data-section">
                 <h2 class="section-title">Columns</h2>
                 <div class="columns-list">
-                    {#each data.columns as column}
+                    {#each data.info.columns as column}
                         <div class="column-item">
                             <span class="column-name">{column.name}</span>
                             <span class="column-dtype">{column.dtype}</span>
@@ -50,7 +50,7 @@
                     <table class="data-table">
                         <thead>
                         <tr class="table-header-row">
-                            {#each data.columns as column}
+                            {#each data.info.columns as column}
                                 <th class="table-header">{column.name}</th>
                             {/each}
                         </tr>

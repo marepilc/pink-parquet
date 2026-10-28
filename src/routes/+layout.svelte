@@ -13,6 +13,7 @@
     import {goto} from '$app/navigation'
     import type {UnlistenFn} from '@tauri-apps/api/event'
     import {loadDataFile, openDataFiles, saveActiveAs} from '$lib/fileActions'
+    import {isSupportedDataFile, type FileChangedPayload} from '$lib/engine'
     import {type} from '@tauri-apps/plugin-os'
 
     interface Props {
@@ -30,13 +31,11 @@
     let isLinux = $state(false)
 
     function isValidFileType(filePath: string): boolean {
-        const lower = filePath.toLowerCase()
-        return lower.endsWith('.parquet') || lower.endsWith('.csv') || lower.endsWith('.sql')
+        return isSupportedDataFile(filePath) || isSqlFile(filePath)
     }
 
     function isDataFile(filePath: string): boolean {
-        const lower = filePath.toLowerCase()
-        return lower.endsWith('.parquet') || lower.endsWith('.csv')
+        return isSupportedDataFile(filePath)
     }
 
     function isSqlFile(filePath: string): boolean {
@@ -123,10 +122,12 @@
             }
         })
 
-        unlistenFileChanged = await listen<string>('file-changed', async (event) => {
-            const filePath = event.payload
-            // Reload the file
-            await loadParquetFile(filePath, true)
+        unlistenFileChanged = await listen<FileChangedPayload>('file-changed', async (event) => {
+            const {path, relation_ids} = event.payload
+            // Reload the file if one of its relations is open in a tab
+            if (dataStore.sessions.some((s) => s.fileRelationId && relation_ids.includes(s.fileRelationId))) {
+                await loadParquetFile(path, true)
+            }
         })
 
         unlistenDrag = await getCurrentWebview().onDragDropEvent((event) => {
