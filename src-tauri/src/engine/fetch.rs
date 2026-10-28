@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(second[0][0].as_deref(), Some("149"));
 
         let old_table = engine.relation(&id).unwrap().sort_cache.unwrap().1;
-        assert_eq!(cache_tables(&engine), [old_table.clone()]);
+        assert_eq!(cache_tables(&engine), std::slice::from_ref(&old_table));
 
         let asc = [key("i", true)];
         assert_eq!(engine.fetch_rows(&id, 0, 1, &asc).unwrap()[0][0].as_deref(), Some("0"));
@@ -224,7 +224,7 @@ mod tests {
         let engine = Engine::new(None).unwrap();
         let (id, path) = open(&engine, dir.path(), "SELECT range AS i FROM range(5)");
         engine.fetch_rows(&id, 0, 10, &[key("i", false)]).unwrap();
-        assert_eq!(engine.invalidate_path(&path), [id.clone()]);
+        assert_eq!(engine.invalidate_path(&path), std::slice::from_ref(&id));
         assert!(engine.relation(&id).unwrap().sort_cache.is_none());
         assert!(cache_tables(&engine).is_empty());
     }

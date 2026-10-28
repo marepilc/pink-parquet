@@ -152,7 +152,7 @@ impl Engine {
                 "Column has no non-null values",
             ));
         };
-        if max - min < f64::EPSILON {
+        if (max - min).abs() < f64::EPSILON {
             return Ok(HistogramData { bins: vec![min, min], counts: vec![count as u64], min, max });
         }
 
