@@ -9,6 +9,7 @@ pub mod duckdb_engine;
 pub mod error;
 pub mod fetch;
 pub mod metadata;
+pub mod query;
 pub mod stats;
 #[cfg(test)]
 pub mod test_support;
@@ -259,10 +260,14 @@ impl Engine {
                     quote_ident(&new_name)
                 ))?,
                 RelationKind::Query => {
-                    return Err(EngineError::new(
-                        ErrorKind::Unsupported,
-                        "Renaming query results is not supported yet",
-                    ))
+                    let new_ident = quote_ident(&new_name);
+                    conn.execute_batch(&format!(
+                        "ALTER TABLE {} RENAME TO {new_ident};
+                         DROP VIEW IF EXISTS main.{};
+                         CREATE VIEW main.{new_ident} AS SELECT * FROM results.{new_ident};",
+                        rel.qualified(),
+                        quote_ident(&rel.name),
+                    ))?
                 }
             }
             if let Some(r) = self.catalog.lock().unwrap().get_mut(id) {
