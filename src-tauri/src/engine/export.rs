@@ -72,7 +72,6 @@ impl Engine {
         let columns = self.columns(&self.conn()?, &rel)?;
         let visible: Vec<String> =
             projection(view, &columns)?.iter().map(|c| quote_ident(&c.name)).collect();
-        let source = self.view_source(&rel, &columns, view)?;
         let tmp = format!(
             "{path}.tmp-{}-{}",
             std::process::id(),
@@ -80,14 +79,18 @@ impl Engine {
         );
         let options = format.copy_options();
         let conn = self.conn()?;
-        let written = conn.execute_batch(&format!(
-            "COPY (SELECT {} FROM {source}) TO {} {options}",
-            visible.join(", "),
-            quote_literal(&tmp)
-        ));
+        let written = self.with_view_source(&rel, &columns, view, |source| {
+            Ok(conn.execute_batch(&format!(
+                "COPY (SELECT {} FROM {source}) TO {} {options}",
+                visible.join(", "),
+                quote_literal(&tmp)
+            ))?)
+        });
+        // The source's cache is released before invalidating, which may drop
+        // it when the target is the source file itself.
         if let Err(err) = written {
             let _ = std::fs::remove_file(&tmp);
-            return Err(err.into());
+            return Err(err);
         }
         if let Err(err) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
@@ -114,19 +117,20 @@ impl Engine {
         let conn = self.conn()?;
         let all_columns = self.columns(&conn, &rel)?;
         let columns = projection(view, &all_columns)?;
-        let source = self.view_source(&rel, &all_columns, view)?;
-        let mut stmt = conn.prepare(&format!("SELECT {} FROM {source}", select_list(&columns)))?;
-        let width = columns.len();
-        let mut lines = vec![columns.iter().map(|c| tsv_field(&c.name)).collect::<Vec<_>>().join("\t")];
-        let rows = stmt.query_map([], |row| {
-            (0..width)
-                .map(|i| row.get::<_, Option<String>>(i).map(|v| tsv_field(&v.unwrap_or_default())))
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        for row in rows {
-            lines.push(row?.join("\t"));
-        }
-        Ok(lines.join("\n"))
+        self.with_view_source(&rel, &all_columns, view, |source| {
+            let mut stmt = conn.prepare(&format!("SELECT {} FROM {source}", select_list(&columns)))?;
+            let width = columns.len();
+            let mut lines = vec![columns.iter().map(|c| tsv_field(&c.name)).collect::<Vec<_>>().join("\t")];
+            let rows = stmt.query_map([], |row| {
+                (0..width)
+                    .map(|i| row.get::<_, Option<String>>(i).map(|v| tsv_field(&v.unwrap_or_default())))
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            for row in rows {
+                lines.push(row?.join("\t"));
+            }
+            Ok(lines.join("\n"))
+        })
     }
 }
 

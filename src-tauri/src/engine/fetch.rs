@@ -5,6 +5,7 @@ use super::error::EngineResult;
 use super::view::{check_bounds, display_expr, projection, where_sql, ViewSpec};
 use super::{ColumnInfo, Engine};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 static NEXT_CACHE: AtomicU64 = AtomicU64::new(1);
 
@@ -41,44 +42,76 @@ fn view_select(rel: &Relation, columns: &[ColumnInfo], key: &ViewSpec) -> Engine
 }
 
 impl Engine {
-    /// What to read the view's rows from, in order: the relation itself for
-    /// a plain view, otherwise its view cache table.
-    pub(crate) fn view_source(
+    /// Runs `read` with what to read the view's rows from, in order: the
+    /// relation itself for a plain view, otherwise its view cache table.
+    /// The cache cannot be replaced or dropped while `read` runs.
+    pub(crate) fn with_view_source<T>(
         &self,
         rel: &Relation,
         columns: &[ColumnInfo],
         view: &ViewSpec,
-    ) -> EngineResult<String> {
+        read: impl FnOnce(&str) -> EngineResult<T>,
+    ) -> EngineResult<T> {
         let key = view.cache_key();
         projection(view, columns)?;
         let select = view_select(rel, columns, &key)?;
         if key.is_plain() {
-            return Ok(rel.qualified());
+            return read(&rel.qualified());
         }
 
-        let lock = self.cache_locks.lock().unwrap().entry(rel.id.clone()).or_default().clone();
-        let _building = lock.lock().unwrap();
-        // Another read may have built this view while we waited.
-        if let Some(r) = self.catalog.lock().unwrap().get(&rel.id) {
-            if let Some((cached, table)) = &r.view_cache {
-                if r.generation == rel.generation && *cached == key {
-                    return Ok(format!("cache.{}", quote_ident(table)));
+        let lock = self.cache_lock(&rel.id);
+        // Another read may replace the cache between our build and our read;
+        // then build again, a few times at most.
+        for _ in 0..3 {
+            {
+                let _reading = lock.read().unwrap();
+                if let Some(table) = self.cached_table(rel, &key) {
+                    return read(&format!("cache.{}", quote_ident(&table)));
                 }
             }
+            let _building = lock.write().unwrap();
+            if self.cached_table(rel, &key).is_some() {
+                continue;
+            }
+            let conn = self.conn()?;
+            check_bounds(&conn, &key, columns)?;
+            let table = format!("{}_v{}", rel.id, NEXT_CACHE.fetch_add(1, Ordering::Relaxed));
+            conn.execute_batch(&format!("CREATE TABLE cache.{} AS {select}", quote_ident(&table)))?;
+            if !self.install_view_cache(rel, &key, &table)? {
+                // The data changed while the cache was built.
+                break;
+            }
         }
+        read(&format!("({select})"))
+    }
 
-        let conn = self.conn()?;
-        check_bounds(&conn, &key, columns)?;
-        let table = format!("{}_v{}", rel.id, NEXT_CACHE.fetch_add(1, Ordering::Relaxed));
-        conn.execute_batch(&format!("CREATE TABLE cache.{} AS {select}", quote_ident(&table)))?;
-        if self.install_view_cache(rel, &key, &table)? {
-            return Ok(format!("cache.{}", quote_ident(&table)));
+    /// The relation's cache table for `key`, if it is built and current.
+    fn cached_table(&self, rel: &Relation, key: &ViewSpec) -> Option<String> {
+        let catalog = self.catalog.lock().unwrap();
+        let r = catalog.get(&rel.id)?;
+        match &r.view_cache {
+            Some((cached, table)) if r.generation == rel.generation && cached == key => {
+                Some(table.clone())
+            }
+            _ => None,
         }
-        // The data changed while the cache was built: read it fresh.
-        Ok(format!("({select})"))
+    }
+
+    pub(crate) fn cache_lock(&self, id: &str) -> Arc<RwLock<()>> {
+        self.cache_locks.lock().unwrap().entry(id.to_string()).or_default().clone()
+    }
+
+    /// Drops a cache table once no read of the relation uses it.
+    pub(crate) fn drop_cache_table(&self, id: &str, table: &str) -> EngineResult<()> {
+        let lock = self.cache_lock(id);
+        let _building = lock.write().unwrap();
+        self.conn()?
+            .execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(table)))?;
+        Ok(())
     }
 
     /// Stores `table` as the relation's view cache and drops the previous one.
+    /// The caller holds the relation's cache lock for writing.
     /// If the relation was closed or its data changed since `rel` was taken,
     /// `table` is stale: it is dropped instead and `false` is returned.
     pub(crate) fn install_view_cache(
@@ -115,16 +148,17 @@ impl Engine {
         let conn = self.conn()?;
         let columns = self.columns(&conn, &rel)?;
         let visible = projection(view, &columns)?;
-        let source = self.view_source(&rel, &columns, view)?;
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {} FROM {source} LIMIT {limit} OFFSET {offset}",
-            select_list(&visible)
-        ))?;
-        let width = visible.len();
-        let rows = stmt.query_map([], |row| {
-            (0..width).map(|i| row.get::<_, Option<String>>(i)).collect()
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        self.with_view_source(&rel, &columns, view, |source| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {} FROM {source} LIMIT {limit} OFFSET {offset}",
+                select_list(&visible)
+            ))?;
+            let width = visible.len();
+            let rows = stmt.query_map([], |row| {
+                (0..width).map(|i| row.get::<_, Option<String>>(i)).collect()
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// Rows left after the view's filters and search.
@@ -132,9 +166,11 @@ impl Engine {
         let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let columns = self.columns(&conn, &rel)?;
-        let source = self.view_source(&rel, &columns, view)?;
-        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {source}"), [], |r| r.get(0))?;
-        Ok(n as u64)
+        self.with_view_source(&rel, &columns, view, |source| {
+            let n: i64 =
+                conn.query_row(&format!("SELECT count(*) FROM {source}"), [], |r| r.get(0))?;
+            Ok(n as u64)
+        })
     }
 
     /// Drops the view caches of file relations reading `path` and returns
@@ -151,18 +187,13 @@ impl Engine {
                     rel.columns = None;
                     rel.stale = rel.materialized;
                     if let Some((_, table)) = rel.view_cache.take() {
-                        dropped.push(table);
+                        dropped.push((rel.id.clone(), table));
                     }
                 }
             }
         }
-        if let Ok(conn) = self.conn() {
-            for table in dropped {
-                let _ = conn.execute_batch(&format!(
-                    "DROP TABLE IF EXISTS cache.{}",
-                    quote_ident(&table)
-                ));
-            }
+        for (id, table) in dropped {
+            let _ = self.drop_cache_table(&id, &table);
         }
         ids.sort();
         ids
@@ -391,5 +422,30 @@ mod tests {
             }
         }
         assert_eq!(cache_tables(&engine).len(), 1);
+    }
+
+    #[test]
+    fn cache_stays_while_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = std::sync::Arc::new(Engine::new(None).unwrap());
+        let (id, _) = open(&engine, dir.path(), "SELECT range AS i, 'v' || (range % 3) AS s FROM range(30)");
+        let rel = engine.relation(&id).unwrap();
+        let columns = engine.relation(&id).unwrap().columns.unwrap();
+        let count = engine
+            .with_view_source(&rel, &columns, &s_in("v0"), |source| {
+                // Meanwhile another read switches the view, replacing the cache.
+                let other = {
+                    let (engine, id) = (engine.clone(), id.clone());
+                    std::thread::spawn(move || engine.count_rows(&id, &s_in("v1")).unwrap())
+                };
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let n: i64 = engine
+                    .conn()?
+                    .query_row(&format!("SELECT count(*) FROM {source}"), [], |r| r.get(0))?;
+                Ok((n, other))
+            });
+        let (n, other) = count.unwrap();
+        assert_eq!(n, 10);
+        assert_eq!(other.join().unwrap(), 10);
     }
 }

@@ -25,7 +25,7 @@ use metadata::FileMeta;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,9 +119,9 @@ pub struct Engine {
     /// Runs cancelled while not executing (before start or while their
     /// result was being described). Lock order: `running`, then this.
     cancelled: Mutex<HashSet<String>>,
-    /// Per-relation locks held while a view cache is built, so concurrent
-    /// reads of a new view build it once instead of dropping each other's.
-    cache_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-relation view cache locks: reads hold them shared, so a cache
+    /// table is never replaced or dropped while it is read.
+    cache_locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
 }
 
 impl Engine {
@@ -380,7 +380,7 @@ impl Engine {
     pub fn close_relation(&self, id: &str) -> EngineResult<()> {
         let rel = self.relation(id)?;
         let conn = self.conn()?;
-        let mut sql = match rel.kind {
+        let sql = match rel.kind {
             RelationKind::File => {
                 format!("DROP {} IF EXISTS {};", rel.file_object(), rel.qualified())
             }
@@ -391,7 +391,7 @@ impl Engine {
             ),
         };
         if let Some((_, table)) = &rel.view_cache {
-            sql.push_str(&format!("DROP TABLE IF EXISTS cache.{};", quote_ident(table)));
+            self.drop_cache_table(id, table)?;
         }
         conn.execute_batch(&sql)?;
         self.catalog.lock().unwrap().remove(id);

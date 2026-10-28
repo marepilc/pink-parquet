@@ -124,7 +124,7 @@ impl Engine {
             r.view_cache.take()
         });
         if let Some((_, table)) = old_cache {
-            conn.execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(&table)))?;
+            self.drop_cache_table(&rel.id, &table)?;
         }
         let info = self.describe_relation(&rel.id);
         // A cancel that arrived after execution finished: drop a new result

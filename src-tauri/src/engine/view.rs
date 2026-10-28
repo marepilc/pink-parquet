@@ -66,7 +66,15 @@ impl ViewSpec {
         ViewSpec {
             sort: self.sort.clone(),
             filters: self.filters.clone(),
-            columns: if search.is_some() { self.columns.clone() } else { None },
+            // Order does not change which rows match, so pinning keeps the cache.
+            columns: if search.is_some() {
+                self.columns.clone().map(|mut c| {
+                    c.sort();
+                    c
+                })
+            } else {
+                None
+            },
             search,
         }
     }
@@ -114,6 +122,31 @@ fn bounds(min: &Option<String>, max: &Option<String>) -> [(&'static str, Option<
     [(">=", clean(min)), ("<=", clean(max))]
 }
 
+/// Type a range bound is cast to. A fractional bound on an integer column
+/// (or one finer than a decimal's scale) is compared as DOUBLE, so "from 3.7"
+/// means 4 and up instead of being rounded to 4 and including it twice.
+fn bound_type(column: &ColumnInfo, bound: &str) -> String {
+    let fits = match column.kind {
+        ColumnKind::Integer => bound.parse::<i128>().is_ok(),
+        ColumnKind::Decimal => {
+            let scale = column
+                .dtype
+                .split(',')
+                .nth(1)
+                .and_then(|s| s.trim_end_matches(')').trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let digits = bound.split_once('.').map_or(0, |(_, f)| f.len());
+            !bound.contains(['e', 'E']) && digits <= scale
+        }
+        _ => true,
+    };
+    if fits {
+        column.dtype.clone()
+    } else {
+        "DOUBLE".to_string()
+    }
+}
+
 fn contains_sql(display: &str, text: &str) -> String {
     format!("contains(lower({display}), lower({}))", quote_literal(text))
 }
@@ -134,7 +167,7 @@ fn filter_sql(filter: &Filter, column: &ColumnInfo) -> EngineResult<String> {
             let parts: Vec<String> = bounds(min, max)
                 .into_iter()
                 .filter_map(|(op, b)| {
-                    b.map(|b| format!("{col} {op} CAST({} AS {})", quote_literal(&b), column.dtype))
+                    b.map(|b| format!("{col} {op} CAST({} AS {})", quote_literal(&b), bound_type(column, &b)))
                 })
                 .collect();
             if parts.is_empty() {
@@ -196,7 +229,11 @@ pub(crate) fn check_bounds(conn: &Connection, view: &ViewSpec, columns: &[Column
         for (_, bound) in bounds(min, max) {
             let Some(bound) = bound else { continue };
             let ok: bool = conn.query_row(
-                &format!("SELECT TRY_CAST({} AS {}) IS NOT NULL", quote_literal(&bound), column.dtype),
+                &format!(
+                    "SELECT TRY_CAST({} AS {}) IS NOT NULL",
+                    quote_literal(&bound),
+                    bound_type(column, &bound)
+                ),
                 [],
                 |r| r.get(0),
             )?;
@@ -425,5 +462,26 @@ mod tests {
         assert_eq!(view.filters[0].op, between(Some("1"), None));
         assert_eq!(view.filters[1].op, values(&[Some("x"), None]));
         assert_eq!(view.filters[4].op, FilterOp::NotNull);
+    }
+
+    #[test]
+    fn between_fractional_bounds() {
+        let (_dir, engine, id) = fixture();
+        let one = |c: &str, min, max| ids(&engine, &id, &filtered(vec![filter(c, between(min, max))]));
+        assert_eq!(one("i", Some("3.7"), None), [4, 5, 6, 7, 8, 9]);
+        assert_eq!(one("i", None, Some("3.7")), [0, 1, 2, 3]);
+        assert_eq!(one("i", Some("1e1"), None), Vec::<i64>::new());
+        assert_eq!(one("d", Some("4.501"), None), [4, 5, 6, 7, 8, 9]);
+        assert_eq!(one("d", None, Some("4.499")), [0, 1, 2]);
+    }
+
+    #[test]
+    fn cache_key_ignores_column_order() {
+        let view = |cols: &[&str]| ViewSpec {
+            columns: Some(cols.iter().map(|c| c.to_string()).collect()),
+            ..searched("x")
+        };
+        assert_eq!(view(&["a", "b"]).cache_key(), view(&["b", "a"]).cache_key());
+        assert_ne!(view(&["a"]).cache_key(), view(&["a", "b"]).cache_key());
     }
 }

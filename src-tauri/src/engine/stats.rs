@@ -110,27 +110,28 @@ impl Engine {
         let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let all_columns = self.columns(&conn, &rel)?;
-        let source = self.view_source(&rel, &all_columns, view)?;
         let columns = projection(view, &all_columns)?;
-        let mut stats: HashMap<String, ColumnStats> =
-            columns.iter().map(|c| (c.name.clone(), ColumnStats::new())).collect();
-        if columns.is_empty() {
-            return Ok(stats);
-        }
-
-        let all: Vec<Aggregate> = columns.iter().enumerate().flat_map(|(i, c)| aggregates(i, c)).collect();
-        if run_aggregates(&conn, &source, &columns, &all, &mut stats).is_ok() {
-            return Ok(stats);
-        }
-        // Some aggregate is not supported for some type: go column by column
-        // and fall back to the NULL count for the columns that fail.
-        for (i, column) in columns.iter().enumerate() {
-            let aggs = aggregates(i, column);
-            if run_aggregates(&conn, &source, &columns, &aggs, &mut stats).is_err() {
-                run_aggregates(&conn, &source, &columns, &aggs[..1], &mut stats)?;
+        self.with_view_source(&rel, &all_columns, view, |source| {
+            let mut stats: HashMap<String, ColumnStats> =
+                columns.iter().map(|c| (c.name.clone(), ColumnStats::new())).collect();
+            if columns.is_empty() {
+                return Ok(stats);
             }
-        }
-        Ok(stats)
+
+            let all: Vec<Aggregate> = columns.iter().enumerate().flat_map(|(i, c)| aggregates(i, c)).collect();
+            if run_aggregates(&conn, source, &columns, &all, &mut stats).is_ok() {
+                return Ok(stats);
+            }
+            // Some aggregate is not supported for some type: go column by column
+            // and fall back to the NULL count for the columns that fail.
+            for (i, column) in columns.iter().enumerate() {
+                let aggs = aggregates(i, column);
+                if run_aggregates(&conn, source, &columns, &aggs, &mut stats).is_err() {
+                    run_aggregates(&conn, source, &columns, &aggs[..1], &mut stats)?;
+                }
+            }
+            Ok(stats)
+        })
     }
 
     pub fn column_histogram(
@@ -151,41 +152,42 @@ impl Engine {
             ));
         }
 
-        let source = self.view_source(&rel, &columns, view)?;
-        let values = format!(
-            "(SELECT {}::DOUBLE AS v FROM {source}) WHERE isfinite(v)",
-            quote_ident(column)
-        );
-        let (min, max, count): (Option<f64>, Option<f64>, i64) = conn.query_row(
-            &format!("SELECT min(v), max(v), count(v) FROM {values}"),
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        let (Some(min), Some(max)) = (min, max) else {
-            return Err(EngineError::new(
-                ErrorKind::Unsupported,
-                "Column has no non-null values",
-            ));
-        };
-        if (max - min).abs() < f64::EPSILON {
-            return Ok(HistogramData { bins: vec![min, min], counts: vec![count as u64], min, max });
-        }
+        self.with_view_source(&rel, &columns, view, |source| {
+            let values = format!(
+                "(SELECT {}::DOUBLE AS v FROM {source}) WHERE isfinite(v)",
+                quote_ident(column)
+            );
+            let (min, max, count): (Option<f64>, Option<f64>, i64) = conn.query_row(
+                &format!("SELECT min(v), max(v), count(v) FROM {values}"),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            let (Some(min), Some(max)) = (min, max) else {
+                return Err(EngineError::new(
+                    ErrorKind::Unsupported,
+                    "Column has no non-null values",
+                ));
+            };
+            if (max - min).abs() < f64::EPSILON {
+                return Ok(HistogramData { bins: vec![min, min], counts: vec![count as u64], min, max });
+            }
 
-        let n = bins.unwrap_or(20).max(1) as usize;
-        let width = (max - min) / n as f64;
-        let mut counts = vec![0u64; n];
-        let mut stmt = conn.prepare(&format!(
-            "SELECT least(floor((v - ?) / ?)::BIGINT, ?) AS b, count(*) FROM {values} GROUP BY b"
-        ))?;
-        let rows = stmt.query_map(duckdb::params![min, width, (n - 1) as i64], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })?;
-        for row in rows {
-            let (bucket, c) = row?;
-            counts[bucket.clamp(0, n as i64 - 1) as usize] += c as u64;
-        }
-        let edges = (0..=n).map(|i| min + i as f64 * width).collect();
-        Ok(HistogramData { bins: edges, counts, min, max })
+            let n = bins.unwrap_or(20).max(1) as usize;
+            let width = (max - min) / n as f64;
+            let mut counts = vec![0u64; n];
+            let mut stmt = conn.prepare(&format!(
+                "SELECT least(floor((v - ?) / ?)::BIGINT, ?) AS b, count(*) FROM {values} GROUP BY b"
+            ))?;
+            let rows = stmt.query_map(duckdb::params![min, width, (n - 1) as i64], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (bucket, c) = row?;
+                counts[bucket.clamp(0, n as i64 - 1) as usize] += c as u64;
+            }
+            let edges = (0..=n).map(|i| min + i as f64 * width).collect();
+            Ok(HistogramData { bins: edges, counts, min, max })
+        })
     }
 
     /// Most frequent display values of `column` for the filter popover,
