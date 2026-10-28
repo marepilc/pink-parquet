@@ -10,6 +10,14 @@
     const totalRows = $derived(dataStore.totalRows)
     const unfilteredRows = $derived(dataStore.unfilteredRows)
     const filtered = $derived(dataStore.data?.filteredCount != null)
+    const hiddenCount = $derived(
+        columns.filter((c) => dataStore.activeSession?.view.hidden.includes(c.name)).length
+    )
+    const columnsText = $derived(
+        hiddenCount > 0
+            ? `${columns.length - hiddenCount} of ${columns.length} columns`
+            : `${columns.length} columns`
+    )
     const loadedRows = $derived(dataStore.loadedRows)
 
     const sourceText = $derived.by(() => {
@@ -78,9 +86,9 @@
 
     {#if dataStore.data}
         {#if filtered}
-            <span>{totalRows.toLocaleString()} of {unfilteredRows.toLocaleString()} rows × {columns.length} columns</span>
+            <span>{totalRows.toLocaleString()} of {unfilteredRows.toLocaleString()} rows × {columnsText}</span>
         {:else}
-            <span>{totalRows.toLocaleString()} rows × {columns.length} columns</span>
+            <span>{totalRows.toLocaleString()} rows × {columnsText}</span>
         {/if}
         {#if dataStore.fileMeta && !dataStore.isSqlTabActive}
             <span>{formatFileSize(dataStore.fileMeta.size)}</span>

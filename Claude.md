@@ -115,7 +115,10 @@ src-tauri/
 
 ## Data Engine
 
-- `src-tauri/src/engine/` holds a Tauri-independent `Engine` over one in-memory DuckDB database. Open files are views in `main`, query results are tables in `results` (plus a view in `main`), sort caches are tables in `cache`.
+- `src-tauri/src/engine/` holds a Tauri-independent `Engine` over one in-memory DuckDB database. Open files are views in `main`, query results are tables in `results` (plus a view in `main`), view caches are tables in `cache`.
 - The frontend reaches it only through `src/lib/engine.ts` (relation-based commands: `open_file`, `run_query`, `fetch_rows`, ...). Design: `docs/superpowers/specs/2026-10-28-duckdb-engine-design.md`.
 - Never validate user SQL with `Connection::prepare`: with several statements duckdb-rs executes all but the last. `query.rs` parses with `json_serialize_sql` first.
+- Every data read (`fetch_rows`, `count_rows`, stats, histogram, `column_values`, export, copy) takes a `ViewSpec { sort, filters, search, columns }` (`engine/view.rs`). Filters are typed; the backend builds the SQL, quoting identifiers and values. One view cache per relation, keyed by sort, filters and search. Design: `docs/superpowers/specs/2026-10-28-data-exploration-design.md`.
+- The frontend keeps a per-tab `ViewState` (filters, search, hidden, pinned) in the session; `src/lib/view.ts` holds the pure helpers (ViewSpec building, chip labels, pruning, filter drafts). Change it with `dataStore.setView(sessionId, state)`, which makes the table reload.
+- Frontend tests: `npm test` (Vitest, `src/**/*.test.ts`, pure modules only) and `npm run check`.
 - Backend tests: `cd src-tauri && cargo test`. Sample data for manual testing: `PP_SAMPLE_DIR=<dir> cargo test make_sample_data -- --ignored`.

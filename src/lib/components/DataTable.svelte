@@ -21,6 +21,7 @@
   import { displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
 
   let tableContainer: HTMLDivElement | undefined = $state()
+  let containerWidth = $state(0)
   const BATCH_SIZE = 100
   const MIN_COL_WIDTH = 100
   const MAX_COL_WIDTH_PERCENT = 0.8 // Max 80% of window width
@@ -771,6 +772,7 @@
     <!-- Table container with scroll -->
     <div
       bind:this={tableContainer}
+      bind:clientWidth={containerWidth}
       class="table-scroll-container"
       tabindex="-1"
       onscroll={handleScroll}
@@ -960,7 +962,8 @@
           {:else if !dataStore.loading && dataStore.hasData}
             <tr>
               <td colspan={columns.length || 1} class="empty-state">
-                <div class="empty-state-content">
+                <!-- Kept in view however wide the table is -->
+                <div class="empty-state-content" style={`width:${containerWidth}px`}>
                   <span class="empty-state-title"
                     >{filtered
                       ? 'No rows match'
@@ -1586,7 +1589,8 @@
   .data-cell.pinned {
     position: sticky;
     z-index: 1;
-    background-color: var(--surface-1);
+    /* Opaque version of the half-transparent row background */
+    background-color: color-mix(in oklch, var(--surface-1) 50%, var(--bg));
   }
 
   .data-row:hover .data-cell.pinned {
@@ -1608,12 +1612,14 @@
 
   /* Empty state */
   .empty-state {
-    color: var(--surface-4);
-    padding: 5rem 1rem;
+    color: var(--text-muted);
+    padding: 5rem 0;
     text-align: center;
   }
 
   .empty-state-content {
+    position: sticky;
+    left: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
