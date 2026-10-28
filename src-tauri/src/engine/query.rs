@@ -1,6 +1,6 @@
 //! Query relations: user SQL materialized into `results` tables.
 
-use super::catalog::{quote_ident, sanitize_name, unique_name, Relation, RelationKind};
+use super::catalog::{quote_ident, unique_name, Relation, RelationKind};
 use super::error::{EngineError, EngineResult, ErrorKind};
 use super::{Engine, RelationInfo};
 use serde::Deserialize;
@@ -66,8 +66,8 @@ impl Engine {
                 (rel, false)
             }
             None => {
+                let base = self.base_name(&conn, target.name.as_deref().unwrap_or("query"))?;
                 let mut catalog = self.catalog.lock().unwrap();
-                let base = sanitize_name(target.name.as_deref().unwrap_or("query"));
                 let rel = Relation {
                     id: catalog.alloc_id(RelationKind::Query),
                     name: unique_name(&base, &catalog.names()),
@@ -83,10 +83,17 @@ impl Engine {
             }
         };
 
-        self.running
-            .lock()
-            .unwrap()
-            .insert(run_id.to_string(), conn.interrupt_handle());
+        {
+            let mut running = self.running.lock().unwrap();
+            if self.cancelled.lock().unwrap().remove(run_id) {
+                drop(running);
+                if is_new {
+                    self.catalog.lock().unwrap().remove(&rel.id);
+                }
+                return Err(EngineError::new(ErrorKind::Cancelled, "Query cancelled"));
+            }
+            running.insert(run_id.to_string(), conn.interrupt_handle());
+        }
         let created = conn.execute_batch(&format!(
             "CREATE OR REPLACE TABLE {} AS {sql}",
             rel.qualified()
@@ -117,13 +124,25 @@ impl Engine {
         if let Some((_, table)) = old_cache {
             conn.execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(&table)))?;
         }
-        self.describe_relation(&rel.id)
+        let info = self.describe_relation(&rel.id);
+        // A cancel that arrived after execution finished: drop a new result
+        // (the frontend has given up on it); a re-run has already replaced
+        // the old result, so it is kept.
+        if self.cancelled.lock().unwrap().remove(run_id) && is_new {
+            self.close_relation(&rel.id)?;
+            return Err(EngineError::new(ErrorKind::Cancelled, "Query cancelled"));
+        }
+        info
     }
 
     /// Interrupts a running `run_query`; a no-op for unknown or finished runs.
     pub fn cancel_query(&self, run_id: &str) -> EngineResult<()> {
-        if let Some(handle) = self.running.lock().unwrap().get(run_id) {
-            handle.interrupt();
+        let running = self.running.lock().unwrap();
+        match running.get(run_id) {
+            Some(handle) => handle.interrupt(),
+            None => {
+                self.cancelled.lock().unwrap().insert(run_id.to_string());
+            }
         }
         Ok(())
     }
@@ -273,6 +292,43 @@ mod tests {
         let err = worker.join().unwrap().unwrap_err();
         assert_eq!(err.kind, ErrorKind::Cancelled, "{}", err.message);
         assert!(engine.running.lock().unwrap().is_empty());
+        assert!(engine.catalog.lock().unwrap().names().is_empty());
+    }
+
+    #[test]
+    fn cancel_before_start_is_honoured() {
+        let engine = Engine::new(None).unwrap();
+        // The frontend may cancel before the backend has registered the run.
+        engine.cancel_query("early").unwrap();
+        let err = engine.run_query("SELECT 1 AS a", "early", None).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert!(engine.catalog.lock().unwrap().names().is_empty());
+        // The cancellation is used up: the same id can run again.
+        engine.run_query("SELECT 1 AS a", "early", None).unwrap();
+    }
+
+    #[test]
+    fn close_after_cancelled_rerun() {
+        let engine = Arc::new(Engine::new(None).unwrap());
+        let q = engine.run_query("SELECT 1 AS a", "r1", named("query1")).unwrap();
+        let worker = {
+            let engine = engine.clone();
+            let id = q.id.clone();
+            std::thread::spawn(move || {
+                engine.run_query(
+                    "SELECT count(*) AS n FROM range(10000000000) a, range(10) b WHERE a.range + b.range > 0",
+                    "slow",
+                    by_id(&id),
+                )
+            })
+        };
+        while !engine.running.lock().unwrap().contains_key("slow") {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        engine.cancel_query("slow").unwrap();
+        assert_eq!(worker.join().unwrap().unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(engine.describe_relation(&q.id).unwrap().row_count, 1);
+        engine.close_relation(&q.id).unwrap();
         assert!(engine.catalog.lock().unwrap().names().is_empty());
     }
 

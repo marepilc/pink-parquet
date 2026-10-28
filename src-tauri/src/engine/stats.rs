@@ -36,12 +36,13 @@ fn aggregates(index: usize, column: &ColumnInfo) -> Vec<Aggregate> {
     let mut list = vec![agg("null_values", format!("count(*) - count({c})"), Value::Count)];
     match column.kind {
         ColumnKind::Integer | ColumnKind::Float => {
-            let double = |expr: String| format!("({expr})::DOUBLE");
-            list.push(agg("min", double(format!("min({c})")), Value::Double));
-            list.push(agg("max", double(format!("max({c})")), Value::Double));
-            list.push(agg("mean", double(format!("avg({c})")), Value::Double));
+            // NaN and infinities are ignored, as in the histogram.
+            let finite = |expr: String| format!("({expr} FILTER (WHERE isfinite({c}::DOUBLE)))::DOUBLE");
+            list.push(agg("min", finite(format!("min({c})")), Value::Double));
+            list.push(agg("max", finite(format!("max({c})")), Value::Double));
+            list.push(agg("mean", finite(format!("avg({c})")), Value::Double));
             for (key, q) in [("median", 0.5), ("percentile_25", 0.25), ("percentile_75", 0.75)] {
-                list.push(agg(key, double(format!("quantile_cont({c}, {q})")), Value::Double));
+                list.push(agg(key, finite(format!("quantile_cont({c}, {q})")), Value::Double));
             }
         }
         ColumnKind::Boolean => {
@@ -227,6 +228,12 @@ mod tests {
         );
         let stats = engine.relation_stats(&id).unwrap();
         serde_json::to_string(&stats).unwrap();
+        // Non-finite values are ignored, like in the histogram.
+        let x = &stats["x"];
+        assert_eq!(x["min"], json!(1.0));
+        assert_eq!(x["max"], json!(3.0));
+        assert_eq!(x["mean"], json!(2.0));
+        assert_eq!(x["median"], json!(2.0));
 
         let h = engine.column_histogram(&id, "x", None).unwrap();
         assert_eq!((h.min, h.max), (1.0, 3.0));

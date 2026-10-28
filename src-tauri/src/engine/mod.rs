@@ -22,7 +22,7 @@ use duckdb::{Connection, InterruptHandle};
 use error::{EngineError, EngineResult, ErrorKind};
 use metadata::FileMeta;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -115,6 +115,9 @@ pub struct Engine {
     base: Mutex<Connection>,
     catalog: Mutex<Catalog>,
     running: Mutex<HashMap<String, Arc<InterruptHandle>>>,
+    /// Runs cancelled while not executing (before start or while their
+    /// result was being described). Lock order: `running`, then this.
+    cancelled: Mutex<HashSet<String>>,
 }
 
 impl Engine {
@@ -137,7 +140,21 @@ impl Engine {
             base: Mutex::new(conn),
             catalog: Mutex::new(Catalog::default()),
             running: Mutex::new(HashMap::new()),
+            cancelled: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// `sanitize_name(raw)`, with `_` appended when DuckDB reserves it as a
+    /// keyword, so the name works unquoted in SQL.
+    pub(crate) fn base_name(&self, conn: &Connection, raw: &str) -> EngineResult<String> {
+        let name = sanitize_name(raw);
+        let reserved: i64 = conn.query_row(
+            "SELECT count(*) FROM duckdb_keywords() \
+             WHERE keyword_name = lower(?) AND keyword_category = 'reserved'",
+            [&name],
+            |row| row.get(0),
+        )?;
+        Ok(if reserved > 0 { format!("{name}_") } else { name })
     }
 
     /// A new connection to the shared database.
@@ -203,13 +220,15 @@ impl Engine {
             return self.describe_relation(&id);
         }
 
+        let conn = self.conn()?;
+        let stem = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("table");
+        let base = self.base_name(&conn, stem)?;
         let relation = {
             let mut catalog = self.catalog.lock().unwrap();
-            let stem = Path::new(path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("table");
-            let name = unique_name(&sanitize_name(stem), &catalog.names());
+            let name = unique_name(&base, &catalog.names());
             let relation = Relation {
                 id: catalog.alloc_id(RelationKind::File),
                 name,
@@ -224,7 +243,6 @@ impl Engine {
             relation
         };
 
-        let conn = self.conn()?;
         let created = conn.execute_batch(&format!(
             "CREATE VIEW {} AS SELECT * FROM {reader}",
             relation.qualified()
@@ -264,38 +282,52 @@ impl Engine {
 
     pub fn rename_relation(&self, id: &str, name: &str) -> EngineResult<RelationInfo> {
         let rel = self.relation(id)?;
+        let conn = self.conn()?;
+        let base = self.base_name(&conn, name)?;
         let new_name = {
-            let catalog = self.catalog.lock().unwrap();
+            let mut catalog = self.catalog.lock().unwrap();
             let others: Vec<String> = catalog
                 .names()
                 .into_iter()
                 .filter(|n| !n.eq_ignore_ascii_case(&rel.name))
                 .collect();
-            unique_name(&sanitize_name(name), &others)
+            let new_name = unique_name(&base, &others);
+            // Hold the name so a concurrent open or query cannot take it.
+            catalog.reserve(&new_name);
+            new_name
         };
-        if new_name != rel.name {
-            let conn = self.conn()?;
-            match rel.kind {
-                RelationKind::File => conn.execute_batch(&format!(
-                    "ALTER VIEW {} RENAME TO {}",
+        let renamed = if new_name == rel.name {
+            Ok(())
+        } else {
+            let new_ident = quote_ident(&new_name);
+            let statements = match rel.kind {
+                RelationKind::File => {
+                    format!("ALTER VIEW {} RENAME TO {new_ident};", rel.qualified())
+                }
+                RelationKind::Query => format!(
+                    "ALTER TABLE {} RENAME TO {new_ident};
+                     DROP VIEW IF EXISTS main.{};
+                     CREATE VIEW main.{new_ident} AS SELECT * FROM results.{new_ident};",
                     rel.qualified(),
-                    quote_ident(&new_name)
-                ))?,
-                RelationKind::Query => {
-                    let new_ident = quote_ident(&new_name);
-                    conn.execute_batch(&format!(
-                        "ALTER TABLE {} RENAME TO {new_ident};
-                         DROP VIEW IF EXISTS main.{};
-                         CREATE VIEW main.{new_ident} AS SELECT * FROM results.{new_ident};",
-                        rel.qualified(),
-                        quote_ident(&rel.name),
-                    ))?
+                    quote_ident(&rel.name),
+                ),
+            };
+            conn.execute_batch(&format!("BEGIN TRANSACTION; {statements} COMMIT;"))
+                .map_err(|err| {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    EngineError::from(err)
+                })
+        };
+        {
+            let mut catalog = self.catalog.lock().unwrap();
+            catalog.release(&new_name);
+            if renamed.is_ok() {
+                if let Some(r) = catalog.get_mut(id) {
+                    r.name = new_name;
                 }
             }
-            if let Some(r) = self.catalog.lock().unwrap().get_mut(id) {
-                r.name = new_name;
-            }
         }
+        renamed?;
         self.describe_relation(id)
     }
 
@@ -432,6 +464,33 @@ mod tests {
             ErrorKind::NotFound
         );
         assert!(conn.execute_batch("SELECT * FROM my_table").is_err());
+    }
+
+    #[test]
+    fn reserved_words_and_unicode_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine();
+        let path = write_fixture(dir.path(), "select.parquet", ROWS);
+        let info = engine.open_file(&path.to_string_lossy()).unwrap();
+        assert_eq!(info.name, "select_");
+        let renamed = engine.rename_relation(&info.id, "from").unwrap();
+        assert_eq!(renamed.name, "from_");
+
+        let path = write_fixture(dir.path(), "zażółć 2024.parquet", ROWS);
+        let info = engine.open_file(&path.to_string_lossy()).unwrap();
+        assert_eq!(info.name, "za_____2024");
+        let conn = engine.conn().unwrap();
+        conn.execute_batch("SELECT * FROM from_; SELECT * FROM za_____2024").unwrap();
+    }
+
+    #[test]
+    fn fetch_on_deleted_file_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_fixture(dir.path(), "t.parquet", ROWS);
+        let engine = engine();
+        let info = engine.open_file(&path.to_string_lossy()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(engine.fetch_rows(&info.id, 0, 10, &[]).is_err());
     }
 
     #[test]

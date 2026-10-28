@@ -89,6 +89,8 @@ impl Relation {
 #[derive(Default)]
 pub struct Catalog {
     relations: HashMap<String, Relation>,
+    /// Names held by a rename in progress.
+    reserved: Vec<String>,
     next_file: u32,
     next_query: u32,
 }
@@ -108,7 +110,19 @@ impl Catalog {
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.relations.values().map(|r| r.name.clone()).collect()
+        self.relations
+            .values()
+            .map(|r| r.name.clone())
+            .chain(self.reserved.iter().cloned())
+            .collect()
+    }
+
+    pub fn reserve(&mut self, name: &str) {
+        self.reserved.push(name.to_string());
+    }
+
+    pub fn release(&mut self, name: &str) {
+        self.reserved.retain(|n| n != name);
     }
 
     pub fn get(&self, id: &str) -> Option<&Relation> {
