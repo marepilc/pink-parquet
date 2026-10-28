@@ -14,7 +14,8 @@
   import { tooltipStore } from '$lib/stores/tooltipStore.svelte'
   import { onMount, untrack } from 'svelte'
   import QueryGuide from '$lib/components/query/QueryGuide.svelte'
-  import { displayColumns, emptyViewState, isFiltered } from '$lib/view'
+  import TableToolbar from '$lib/components/TableToolbar.svelte'
+  import { displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
 
   // Externalized icons as Svelte components
   import DtypeIntIcon from '$lib/components/icons/DtypeInt.svelte'
@@ -73,6 +74,7 @@
   // Visible columns in display order; rows come back in the same order.
   const columns = $derived(displayColumns(data?.info.columns || [], view))
   const filtered = $derived(isFiltered(view))
+  const highlight = $derived(view.search.trim())
   const rows = $derived(data?.rows || [])
 
   const totalRows = $derived(dataStore.totalRows)
@@ -247,6 +249,17 @@
   function getSortDirection(columnName: string): boolean | null {
     const sort = sortStates.find((s) => s.column === columnName)
     return sort ? sort.ascending : null
+  }
+
+  function openFilter(column: string, anchor: HTMLElement) {
+    // Filter popover: Task 6
+    void column
+    void anchor
+  }
+
+  function openColumns(anchor: HTMLElement) {
+    // Columns panel: Task 7
+    void anchor
   }
 
   function shouldUseSqlQuery(session = dataStore.activeSession): boolean {
@@ -705,6 +718,7 @@
   {:else if !data}
     <QueryGuide />
   {:else}
+    <TableToolbar onEditFilter={openFilter} onOpenColumns={openColumns} />
     <!-- Table container with scroll -->
     <div
       bind:this={tableContainer}
@@ -863,6 +877,10 @@
                   >
                     {#if cell === null}
                       <span class="null-cell">NULL</span>
+                    {:else if highlight}
+                      {#each splitMatches(cell, highlight) as part}{#if part.match}<mark
+                            class="search-match">{part.text}</mark
+                          >{:else}{part.text}{/if}{/each}
                     {:else}
                       {cell}
                     {/if}
@@ -875,11 +893,15 @@
               <td colspan={columns.length || 1} class="empty-state">
                 <div class="empty-state-content">
                   <span class="empty-state-title"
-                    >{dataStore.isSqlTabActive
-                      ? 'No SQL results'
-                      : 'No data'}</span
+                    >{filtered
+                      ? 'No rows match'
+                      : dataStore.isSqlTabActive
+                        ? 'No SQL results'
+                        : 'No data'}</span
                   >
-                  {#if dataStore.isSqlTabActive && !dataStore.currentQuery}
+                  {#if filtered}
+                    <span class="empty-state-hint">Change or clear the filters and search</span>
+                  {:else if dataStore.isSqlTabActive && !dataStore.currentQuery}
                     <span class="empty-state-hint"
                       >Enter a query and press Run</span
                     >
@@ -1223,6 +1245,12 @@
     box-shadow:
       0 4px 6px -1px rgba(0, 0, 0, 0.1),
       0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  }
+
+  .search-match {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    color: inherit;
+    border-radius: 2px;
   }
 
   .null-cell {
