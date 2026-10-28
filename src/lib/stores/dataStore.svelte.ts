@@ -43,7 +43,8 @@ export interface FileSession {
     loadingMoreQuery: boolean
     error: string | null
     baseColumns: ColumnInfo[] | null
-    columnWidths: Record<number, number>
+    /** Column widths by column name, so hiding and pinning keep them. */
+    columnWidths: Record<string, number>
     sortStates: SortState[]
     view: ViewState
     tableLayout: 'auto' | 'fixed'
@@ -174,7 +175,7 @@ export const dataStore = {
     get columnWidths() {
         return this.activeSession?.columnWidths || {}
     },
-    set columnWidths(value: Record<number, number>) {
+    set columnWidths(value: Record<string, number>) {
         const session = this.activeSession
         if (session) {
             session.columnWidths = value

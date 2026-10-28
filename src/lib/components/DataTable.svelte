@@ -15,55 +15,10 @@
   import { onMount, untrack } from 'svelte'
   import QueryGuide from '$lib/components/query/QueryGuide.svelte'
   import TableToolbar from '$lib/components/TableToolbar.svelte'
+  import ColumnsPanel from '$lib/components/ColumnsPanel.svelte'
+  import { dtypeIcon } from '$lib/dtypeIcon'
   import FilterPopover from '$lib/components/FilterPopover.svelte'
   import { displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
-
-  // Externalized icons as Svelte components
-  import DtypeIntIcon from '$lib/components/icons/DtypeInt.svelte'
-  import DtypeFloatIcon from '$lib/components/icons/DtypeFloat.svelte'
-  import DtypeStringIcon from '$lib/components/icons/DtypeString.svelte'
-  import DtypeBoolIcon from '$lib/components/icons/DtypeBool.svelte'
-  import DtypeDateIcon from '$lib/components/icons/DtypeDate.svelte'
-  import DtypeBinaryIcon from '$lib/components/icons/DtypeBinary.svelte'
-  import DtypeNullIcon from '$lib/components/icons/DtypeNull.svelte'
-  import DtypeCategoricalIcon from '$lib/components/icons/DtypeCategorical.svelte'
-  import DtypeDatetimeIcon from '$lib/components/icons/DtypeDatetime.svelte'
-  import DtypeDurationIcon from '$lib/components/icons/DtypeDuration.svelte'
-  import DtypeEnumIcon from '$lib/components/icons/DtypeEnum.svelte'
-  import DtypeListIcon from '$lib/components/icons/DtypeList.svelte'
-  import DtypeArrayIcon from '$lib/components/icons/DtypeArray.svelte'
-  import DtypeStructIcon from '$lib/components/icons/DtypeStruct.svelte'
-  import DtypeTimeIcon from '$lib/components/icons/DtypeTime.svelte'
-  import DtypeCalendarIcon from '$lib/components/icons/DtypeCalendar.svelte'
-
-  function dtypeIcon(column: ColumnInfo) {
-    const t = column.dtype.toUpperCase()
-    switch (column.kind) {
-      case 'integer':
-        return DtypeIntIcon
-      case 'float':
-      case 'decimal':
-        return DtypeFloatIcon
-      case 'boolean':
-        return DtypeBoolIcon
-      case 'binary':
-        return DtypeBinaryIcon
-      case 'string':
-        return t.startsWith('ENUM') ? DtypeEnumIcon : DtypeStringIcon
-      case 'temporal':
-        if (t === 'DATE') return DtypeDateIcon
-        if (t === 'INTERVAL') return DtypeDurationIcon
-        if (t.startsWith('TIMESTAMP')) return DtypeDatetimeIcon
-        if (t.startsWith('TIME')) return DtypeTimeIcon
-        return DtypeCalendarIcon
-      case 'nested':
-        if (t.startsWith('STRUCT') || t.startsWith('MAP') || t.startsWith('UNION'))
-          return DtypeStructIcon
-        return /\[\d+\]$/.test(t) ? DtypeArrayIcon : DtypeListIcon
-      default:
-        return t === '"NULL"' || t === 'NULL' ? DtypeNullIcon : DtypeStringIcon
-    }
-  }
 
   let tableContainer: HTMLDivElement | undefined = $state()
   const BATCH_SIZE = 100
@@ -84,7 +39,7 @@
   const isLoadingMore = $derived(dataStore.loadingMore)
 
   // Column sizing & resizing (persisted in dataStore)
-  let resizingColumn = $state<number | null>(null)
+  let resizingColumn = $state<string | null>(null)
   let resizeStartX = $state(0)
   let resizeStartWidth = $state(0)
 
@@ -181,15 +136,15 @@
     }
   }
 
-  function startResize(event: MouseEvent, columnIndex: number) {
+  function startResize(event: MouseEvent, columnName: string) {
     event.preventDefault()
     const th = (event.target as HTMLElement).closest('th')
     if (!th) return
 
-    resizingColumn = columnIndex
+    resizingColumn = columnName
     resizeStartX = event.clientX
     resizeStartWidth =
-      dataStore.columnWidths[columnIndex] || th.offsetWidth || MIN_COL_WIDTH
+      dataStore.columnWidths[columnName] || th.offsetWidth || MIN_COL_WIDTH
 
     document.addEventListener('mousemove', handleResize)
     document.addEventListener('mouseup', stopResize)
@@ -282,9 +237,63 @@
     if (name && i !== undefined && headerCells[i]) openFilter(name, headerCells[i])
   }
 
+  let columnsAnchor = $state<HTMLElement | null>(null)
+  let columnsClosed: { anchor: HTMLElement; at: number } | null = null
+
   function openColumns(anchor: HTMLElement) {
-    // Columns panel: Task 7
-    void anchor
+    if (columnsClosed?.anchor === anchor && performance.now() - columnsClosed.at < 400) return
+    columnsAnchor = anchor
+  }
+
+  function closeColumns() {
+    if (columnsAnchor) columnsClosed = { anchor: columnsAnchor, at: performance.now() }
+    columnsAnchor = null
+  }
+
+  function updateView(patch: Partial<typeof view>) {
+    const session = dataStore.activeSession
+    if (session) dataStore.setView(session.id, { ...view, ...patch })
+  }
+
+  function hideFromMenu() {
+    const name = contextMenu.colIndex !== undefined ? columns[contextMenu.colIndex]?.name : undefined
+    closeContextMenu()
+    if (name && columns.length > 1) updateView({ hidden: [...view.hidden, name] })
+  }
+
+  function togglePinFromMenu() {
+    const name = contextMenu.colIndex !== undefined ? columns[contextMenu.colIndex]?.name : undefined
+    closeContextMenu()
+    if (!name) return
+    updateView({
+      pinned: view.pinned.includes(name)
+        ? view.pinned.filter((n) => n !== name)
+        : [...view.pinned, name],
+    })
+  }
+
+  // Pinned columns come first in `columns`; each sticks at the summed width
+  // of the pinned columns before it, measured from the rendered header.
+  const pinnedCount = $derived(columns.filter((c) => view.pinned.includes(c.name)).length)
+  let pinnedLeft = $state<number[]>([])
+
+  $effect(() => {
+    const count = pinnedCount
+    columnWidths
+    columns
+    requestAnimationFrame(() => {
+      const offsets: number[] = []
+      let left = 0
+      for (let i = 0; i < count; i++) {
+        offsets.push(left)
+        left += headerCells[i]?.getBoundingClientRect().width ?? 0
+      }
+      pinnedLeft = offsets
+    })
+  })
+
+  function pinStyle(i: number): string {
+    return i < pinnedCount ? `left:${pinnedLeft[i] ?? 0}px;` : ''
   }
 
   function shouldUseSqlQuery(session = dataStore.activeSession): boolean {
@@ -628,7 +637,9 @@
 
   // Re-measure when columns structure actually changes
   $effect(() => {
-    // Accessing columns makes this effect run whenever they change
+    // Accessing columns makes this effect run whenever they change. Widths are
+    // kept by name, so hiding or pinning only re-measures when a shown column
+    // has no width yet.
     const colsCount = columns.length
     const session = dataStore.activeSession
 
@@ -637,15 +648,16 @@
     }
 
     const currentColumnsJson = JSON.stringify(
-      columns.map((c) => ({ name: c.name, dtype: c.dtype }))
+      (data?.info.columns ?? []).map((c) => ({ name: c.name, dtype: c.dtype }))
     )
+    const shown = columns.map((c) => c.name)
 
     // Use untrack to prevent reading/writing columnWidths from retriggering this effect
     untrack(() => {
       // Check against a per-session column structure marker to avoid unnecessary re-measures when switching tabs
       if (
         session.lastMeasuredColumnsJson === currentColumnsJson &&
-        Object.keys(session.columnWidths).length > 0
+        shown.every((name) => session.columnWidths[name])
       ) {
         return
       }
@@ -666,7 +678,7 @@
 
   function measureAndLockColumnWidths() {
     if (!headerCells || headerCells.length === 0) return
-    const newWidths: Record<number, number> = {}
+    const newWidths: Record<string, number> = {}
     const colsCount = columns.length
     const maxWidth = window.innerWidth * MAX_COL_WIDTH_PERCENT
 
@@ -683,7 +695,7 @@
       const contentW = Math.max(0, boxW - padL - padR - bordL - bordR)
       const natural = Math.ceil(contentW)
       // Apply min and max constraints
-      newWidths[i] = Math.max(MIN_COL_WIDTH, Math.min(maxWidth, natural))
+      newWidths[columns[i].name] = Math.max(MIN_COL_WIDTH, Math.min(maxWidth, natural))
     }
     if (Object.keys(newWidths).length > 0) {
       dataStore.columnWidths = newWidths
@@ -757,9 +769,9 @@
         class:layout-auto={tableLayout === 'auto'}
       >
         <colgroup>
-          {#each columns as _, i}
-            {#if columnWidths[i]}
-              <col style="width: {columnWidths[i]}px;" />
+          {#each columns as column (column.name)}
+            {#if columnWidths[column.name]}
+              <col style="width: {columnWidths[column.name]}px;" />
             {:else}
               <col />
             {/if}
@@ -771,7 +783,9 @@
               <th
                 bind:this={headerCells[i]}
                 class="header-cell"
-                style={`min-width:${MIN_COL_WIDTH}px`}
+                class:pinned={i < pinnedCount}
+                class:last-pinned={i === pinnedCount - 1}
+                style={`min-width:${MIN_COL_WIDTH}px;${pinStyle(i)}`}
                 onclick={(e) => handleHeaderClick(e, i)}
                 oncontextmenu={(e) => handleHeaderContextMenu(e, i)}
               >
@@ -886,7 +900,7 @@
                   aria-label="Resize column"
                   title="Resize column"
                   class="resize-handle"
-                  onmousedown={(e) => startResize(e, i)}
+                  onmousedown={(e) => startResize(e, column.name)}
                   tabindex="-1"
                 >
                   <span class="resize-handle-line"></span>
@@ -903,7 +917,9 @@
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <td
                     class="data-cell"
-                    style={`min-width:${MIN_COL_WIDTH}px`}
+                    class:pinned={colIndex < pinnedCount}
+                    class:last-pinned={colIndex === pinnedCount - 1}
+                    style={`min-width:${MIN_COL_WIDTH}px;${pinStyle(colIndex)}`}
                     onmouseenter={(e) => tooltipStore.show(e.currentTarget, cell ?? 'NULL', e.clientX, e.clientY)}
                     onmousemove={(e) => {
                       if (tooltipStore.visible) {
@@ -991,6 +1007,19 @@
       {:else}
         <button class="context-menu-item" onclick={filterFromMenu} role="menuitem">
           Filter…
+        </button>
+        <button
+          class="context-menu-item"
+          onclick={hideFromMenu}
+          role="menuitem"
+          disabled={columns.length <= 1}
+        >
+          Hide Column
+        </button>
+        <button class="context-menu-item" onclick={togglePinFromMenu} role="menuitem">
+          {contextMenu.colIndex !== undefined && view.pinned.includes(columns[contextMenu.colIndex]?.name)
+            ? 'Unpin'
+            : 'Pin to Left'}
         </button>
         <button
           class="context-menu-item"
@@ -1180,6 +1209,12 @@
 </div>
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+{#if columnsAnchor}
+  {#key columnsAnchor}
+    <ColumnsPanel anchor={columnsAnchor} onClose={closeColumns} />
+  {/key}
+{/if}
+
 {#if filterTarget}
   {#key filterTarget}
     <FilterPopover
@@ -1525,6 +1560,31 @@
     background-color: var(--surface-3);
   }
 
+  /* Pinned columns stay at the left while scrolling sideways. */
+  .header-cell.pinned {
+    position: sticky;
+    z-index: 2;
+    background-color: var(--surface-3);
+  }
+
+  .header-cell.pinned:has(.header-content:hover) {
+    background-color: var(--surface-4);
+  }
+
+  .data-cell.pinned {
+    position: sticky;
+    z-index: 1;
+    background-color: var(--surface-1);
+  }
+
+  .data-row:hover .data-cell.pinned {
+    background-color: var(--surface-3);
+  }
+
+  .last-pinned {
+    box-shadow: 4px 0 6px -2px rgba(0, 0, 0, 0.25);
+  }
+
   .data-cell {
     color: var(--ink-2);
     overflow: hidden;
@@ -1598,6 +1658,11 @@
       0 2px 4px -2px rgba(0, 0, 0, 0.2);
     padding: 0.25rem;
     min-width: 150px;
+  }
+
+  .context-menu-item:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 
   .context-menu-item {
