@@ -1,7 +1,7 @@
 import {message, open, save} from '@tauri-apps/plugin-dialog'
 import {goto} from '$app/navigation'
 import {dataStore} from '$lib/stores/dataStore.svelte'
-import {errorMessage, EXPORT_EXTENSIONS, exportRelation, sortedView, SUPPORTED_EXTENSIONS} from '$lib/engine'
+import {errorMessage, EXPORT_EXTENSIONS, exportRelation, SUPPORTED_EXTENSIONS} from '$lib/engine'
 
 export async function loadDataFile(filePath: string, forceReload: boolean = false) {
     await dataStore.loadParquetFile(filePath, forceReload, goto)
@@ -75,7 +75,7 @@ export async function saveActiveAs() {
             // Some file dialogs do not add the extension of the chosen filter
             const ext = filePath.split('.').pop()?.toLowerCase() || ''
             const target = EXPORT_EXTENSIONS.includes(ext) ? filePath : `${filePath}.parquet`
-            await exportRelation(relationId, target, sortedView(dataStore.sortStates))
+            await exportRelation(relationId, target, dataStore.viewSpec())
 
             // If the saved file is already open in any session, reload that session
             const existingSession = dataStore.sessions.find((s) => s.path === target)

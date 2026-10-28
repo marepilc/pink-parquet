@@ -8,6 +8,8 @@
 
     const columns = $derived(dataStore.data?.info.columns || [])
     const totalRows = $derived(dataStore.totalRows)
+    const unfilteredRows = $derived(dataStore.unfilteredRows)
+    const filtered = $derived(dataStore.data?.filteredCount != null)
     const loadedRows = $derived(dataStore.loadedRows)
 
     const sourceText = $derived.by(() => {
@@ -32,7 +34,8 @@
     function formatDataHealth(): string {
         if (dataStore.nullCount === null) return '-'
 
-        const totalCells = totalRows * columns.length
+        // The NULL count covers the whole relation, not the filtered rows.
+        const totalCells = unfilteredRows * columns.length
         if (totalCells === 0) return '0%'
 
         const totalNulls = dataStore.nullCount
@@ -74,7 +77,11 @@
     >{sourceText}</span>
 
     {#if dataStore.data}
-        <span>{totalRows.toLocaleString()} rows × {columns.length} columns</span>
+        {#if filtered}
+            <span>{totalRows.toLocaleString()} of {unfilteredRows.toLocaleString()} rows × {columns.length} columns</span>
+        {:else}
+            <span>{totalRows.toLocaleString()} rows × {columns.length} columns</span>
+        {/if}
         {#if dataStore.fileMeta && !dataStore.isSqlTabActive}
             <span>{formatFileSize(dataStore.fileMeta.size)}</span>
         {/if}

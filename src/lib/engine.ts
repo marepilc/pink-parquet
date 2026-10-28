@@ -62,10 +62,6 @@ export interface ViewSpec {
     columns: string[] | null
 }
 
-export function sortedView(sort: SortKey[]): ViewSpec {
-    return {sort, filters: [], search: null, columns: null}
-}
-
 export interface EngineError {
     kind: 'sql' | 'io' | 'unsupported' | 'not_found' | 'cancelled'
     message: string

@@ -12,7 +12,8 @@
     "tauri": "tauri",
     "build:win-arm64": "tauri build --target aarch64-pc-windows-msvc --runner cargo-xwin",
     "build:mac-arm64": "tauri build --target aarch64-apple-darwin",
-    "format": "prettier --write ./src/**/*.{svelte,ts,css}"
+    "format": "prettier --write ./src/**/*.{svelte,ts,css}",
+    "test": "vitest run"
   },
   "license": "MIT",
   "dependencies": {
@@ -40,7 +41,8 @@
     "svelte": "^5.46.0",
     "svelte-check": "^4.3.4",
     "typescript": "~5.6.2",
-    "vite": "^7.2.7"
+    "vite": "^7.2.7",
+    "vitest": "^5.0.5"
   },
   "overrides": {
     "cookie": "^1.1.1"

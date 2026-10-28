@@ -6,7 +6,6 @@
     copyRelationTsv,
     errorMessage,
     fetchRows,
-    sortedView,
     isEngineError,
     relationStats,
     type ColumnInfo,
@@ -15,6 +14,7 @@
   import { tooltipStore } from '$lib/stores/tooltipStore.svelte'
   import { onMount, untrack } from 'svelte'
   import QueryGuide from '$lib/components/query/QueryGuide.svelte'
+  import { displayColumns, emptyViewState, isFiltered } from '$lib/view'
 
   // Externalized icons as Svelte components
   import DtypeIntIcon from '$lib/components/icons/DtypeInt.svelte'
@@ -69,7 +69,10 @@
   const MAX_COL_WIDTH_PERCENT = 0.8 // Max 80% of window width
 
   const data = $derived(dataStore.data)
-  const columns = $derived(data?.info.columns || [])
+  const view = $derived(dataStore.activeSession?.view ?? emptyViewState())
+  // Visible columns in display order; rows come back in the same order.
+  const columns = $derived(displayColumns(data?.info.columns || [], view))
+  const filtered = $derived(isFiltered(view))
   const rows = $derived(data?.rows || [])
 
   const totalRows = $derived(dataStore.totalRows)
@@ -273,8 +276,8 @@
     dataStore.setLoading(true, session.id, isQuery)
 
     try {
-      const newRows = await fetchRows(relationId, 0, BATCH_SIZE, sortedView(session.sortStates))
-      dataStore.setData({ info: current.info, rows: newRows }, session.id, isQuery)
+      const page = await dataStore.firstPage(current.info, session.sortStates, session.view)
+      dataStore.setData(page, session.id, isQuery)
     } catch (error) {
       console.error('Error reloading data:', error)
       dataStore.setError(errorMessage(error), session.id)
@@ -291,7 +294,7 @@
     dataStore.setLoadingMore(true, session.id, isQuery)
 
     try {
-      const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, sortedView(session.sortStates))
+      const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, dataStore.viewSpec(session))
       dataStore.appendRows(newRows, session.id, isQuery)
     } catch (error) {
       console.error('Error loading more rows:', error)
@@ -409,7 +412,7 @@
     try {
       const relationId = dataStore.displayRelationId()
       if (!relationId) throw new Error('No data loaded')
-      const tableData = await copyRelationTsv(relationId, sortedView(sortStates))
+      const tableData = await copyRelationTsv(relationId, dataStore.viewSpec())
       await navigator.clipboard.writeText(tableData)
     } catch (error) {
       console.error('Error copying table:', errorMessage(error))
@@ -504,7 +507,7 @@
       const columnName = columns[colIndex]?.name
       if (!columnName) return
 
-      const allStats = await relationStats(relationId, sortedView([]))
+      const allStats = await relationStats(relationId, dataStore.viewSpec())
       if (allStats[columnName]) {
         statsPopover.stats = allStats[columnName]
       }
@@ -512,7 +515,7 @@
       // Fetch histogram for numeric columns
       if (isNumericColumn(colIndex)) {
         try {
-          statsPopover.histogram = await columnHistogram(relationId, columnName, 20, sortedView([]))
+          statsPopover.histogram = await columnHistogram(relationId, columnName, 20, dataStore.viewSpec())
         } catch (histError) {
           console.error('Error fetching histogram:', errorMessage(histError))
           statsPopover.histogram = null
@@ -558,11 +561,17 @@
   }
 
   onMount(() => {
+    const offView = dataStore.onViewChange((sessionId) => {
+      if (sessionId === dataStore.activeSessionId) reloadData()
+    })
     // After mount and when columns rendered, measure natural header widths
     // Defer to the next microtask / paint without making the function async
     queueMicrotask(() => {
       measureAndLockColumnWidths()
     })
+    return () => {
+      offView()
+    }
   })
 
   // Reset scroll position when switching between SQL and Raw data views
@@ -946,7 +955,10 @@
       {@const col = columns[statsPopover.columnIndex]}
       {@const isNumeric = isNumericColumn(statsPopover.columnIndex)}
       <div class="stats-header">
-        <h3 class="stats-title">{col?.name || 'Column Statistics'}</h3>
+        <h3 class="stats-title">
+          {col?.name || 'Column Statistics'}
+          {#if filtered}<span class="stats-filtered">(filtered)</span>{/if}
+        </h3>
         <button
           class="stats-close"
           onclick={closeStatsPopover}
@@ -1542,6 +1554,12 @@
     justify-content: space-between;
     padding: 0.5rem 0.75rem;
     border-bottom: 1px solid var(--surface-4);
+  }
+
+  .stats-filtered {
+    font-weight: 400;
+    color: var(--text-dim);
+    margin-left: 0.35em;
   }
 
   .stats-title {

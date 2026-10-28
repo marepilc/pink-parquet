@@ -2,9 +2,9 @@ import {invoke} from '@tauri-apps/api/core'
 import {
     cancelQuery,
     closeRelation,
+    countRows,
     describeRelation,
     fetchRows,
-    sortedView,
     isSupportedDataFile,
     openFile,
     renameRelation,
@@ -12,12 +12,16 @@ import {
     type RelationInfo,
     type Row,
     type SortKey,
+    type ViewSpec,
     errorMessage,
 } from '$lib/engine'
+import {buildViewSpec, emptyViewState, isFiltered, pruneViewState, type ViewState} from '$lib/view'
 
 export interface TableData {
     info: RelationInfo
     rows: Row[]
+    /** Rows after filters and search; null when the view does not narrow rows. */
+    filteredCount: number | null
 }
 
 export type SortState = SortKey
@@ -41,6 +45,7 @@ export interface FileSession {
     baseColumns: ColumnInfo[] | null
     columnWidths: Record<number, number>
     sortStates: SortState[]
+    view: ViewState
     tableLayout: 'auto' | 'fixed'
     lastMeasuredColumnsJson: string | null
     dataTag: number // Used to trigger updates without deep proxying rawData/queryData
@@ -63,6 +68,17 @@ let updateCheckError = $state<string | null>(null)
 let updateSeen = $state<boolean>(false)
 let sqlEditorHeight = $state<number>(0)
 const queryListeners = new Set<() => void>()
+const viewListeners = new Set<(sessionId: string) => void>()
+
+/** First page of `info` in the given view, with the filtered count when the view narrows rows. */
+async function firstPage(info: RelationInfo, sort: SortKey[], view: ViewState): Promise<TableData> {
+    const spec = buildViewSpec(info.columns, sort, view)
+    const [rows, filteredCount] = await Promise.all([
+        fetchRows(info.id, 0, FIRST_PAGE, spec),
+        isFiltered(view) ? countRows(info.id, spec) : Promise.resolve(null),
+    ])
+    return {info, rows, filteredCount}
+}
 
 export const dataStore = {
     usesSqlStorage(session?: FileSession | null, isSqlOverride?: boolean) {
@@ -188,9 +204,37 @@ export const dataStore = {
     get nullCount() {
         return this.data?.info.null_count ?? null
     },
+    /** Rows the table shows: the filtered count when filtered, else all rows. */
     get totalRows() {
+        const d = this.data
+        return d?.filteredCount ?? d?.info.row_count ?? 0
+    },
+    get unfilteredRows() {
         return this.data?.info.row_count || 0
     },
+    /** Data shown by `session`: query result or file rows. */
+    shownData(session: FileSession): TableData | null {
+        session.dataTag
+        return session.isQueryResult || !this.usesSqlStorage(session) ? session.rawData : session.queryData
+    },
+    viewSpec(target?: FileSession | null): ViewSpec {
+        const session = target === undefined ? this.activeSession : target
+        if (!session) return buildViewSpec([], [], emptyViewState())
+        const columns = this.shownData(session)?.info.columns ?? []
+        return buildViewSpec(columns, session.sortStates, session.view)
+    },
+    /** Replaces the tab's view state and asks the table to reload. */
+    setView(sessionId: string, state: ViewState) {
+        const session = sessions.find((s) => s.id === sessionId)
+        if (!session) return
+        session.view = state
+        viewListeners.forEach((cb) => cb(sessionId))
+    },
+    onViewChange(cb: (sessionId: string) => void) {
+        viewListeners.add(cb)
+        return () => viewListeners.delete(cb)
+    },
+    firstPage,
     displayRelationId(target?: FileSession | null): string | null {
         const session = target === undefined ? this.activeSession : target
         if (!session) return null
@@ -332,6 +376,7 @@ export const dataStore = {
             baseColumns: null,
             columnWidths: {},
             sortStates: [],
+            view: emptyViewState(),
             tableLayout: 'auto',
             lastMeasuredColumnsJson: null,
             dataTag: 0,
@@ -374,6 +419,7 @@ export const dataStore = {
             baseColumns: null,
             columnWidths: {},
             sortStates: [],
+            view: emptyViewState(),
             tableLayout: 'auto',
             lastMeasuredColumnsJson: null,
             dataTag: 0,
@@ -455,6 +501,7 @@ export const dataStore = {
             baseColumns: data.info.columns,
             columnWidths: {},
             sortStates: [],
+            view: emptyViewState(),
             tableLayout: 'auto',
             lastMeasuredColumnsJson: null,
             dataTag: 0,
@@ -703,11 +750,11 @@ export const dataStore = {
                 ? await describeRelation(session.fileRelationId)
                 : await openFile(filePath)
             session.fileRelationId = info.id
-            // A reloaded file may have lost columns the tab was sorted by.
+            // A reloaded file may have lost columns the tab was sorted or filtered by.
             const names = new Set(info.columns.map((c) => c.name))
             session.sortStates = session.sortStates.filter((s) => names.has(s.column))
-            const rows = await fetchRows(info.id, 0, FIRST_PAGE, sortedView(session.sortStates))
-            this.setData({info, rows}, sessionId, false)
+            session.view = pruneViewState(session.view, info.columns)
+            this.setData(await firstPage(info, session.sortStates, session.view), sessionId, false)
 
             if (gotoFn) await gotoFn('/app')
 
