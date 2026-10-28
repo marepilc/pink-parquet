@@ -1,7 +1,6 @@
 //! Tauri commands for the data engine. Each one runs the engine call on a
 //! blocking thread so long queries never stall the UI.
 
-use crate::engine::catalog::SortKey;
 use crate::engine::error::{EngineError, EngineResult, ErrorKind};
 use crate::engine::export::ExportFormat;
 use crate::engine::query::QueryTarget;
@@ -118,7 +117,7 @@ pub async fn export_relation(
     id: String,
     path: String,
     format: Option<ExportFormat>,
-    sort: Vec<SortKey>,
+    view: ViewSpec,
 ) -> EngineResult<()> {
     let format = format.or_else(|| ExportFormat::from_path(&path)).ok_or_else(|| {
         EngineError::new(
@@ -126,16 +125,16 @@ pub async fn export_relation(
             "Choose a file name ending in .parquet, .csv, .tsv or .json",
         )
     })?;
-    blocking(&engine, move |e| e.export_relation(&id, &path, format, &sort)).await
+    blocking(&engine, move |e| e.export_relation(&id, &path, format, &view)).await
 }
 
 #[tauri::command]
 pub async fn copy_relation_tsv(
     engine: EngineState<'_>,
     id: String,
-    sort: Vec<SortKey>,
+    view: ViewSpec,
 ) -> EngineResult<String> {
-    blocking(&engine, move |e| e.copy_relation_tsv(&id, &sort)).await
+    blocking(&engine, move |e| e.copy_relation_tsv(&id, &view)).await
 }
 
 #[tauri::command]

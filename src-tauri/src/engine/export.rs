@@ -1,9 +1,9 @@
 //! Writing relations to files and to the clipboard.
 
-use super::catalog::{quote_literal, SortKey};
+use super::catalog::{quote_ident, quote_literal};
 use super::error::{EngineError, EngineResult, ErrorKind};
 use super::fetch::select_list;
-use super::view::ViewSpec;
+use super::view::{projection, ViewSpec};
 use super::Engine;
 use serde::Deserialize;
 use std::path::Path;
@@ -63,14 +63,16 @@ impl Engine {
         id: &str,
         path: &str,
         format: ExportFormat,
-        sort: &[SortKey],
+        view: &ViewSpec,
     ) -> EngineResult<()> {
         let rel = self.fresh_relation(id)?;
         if let Some(parent) = Path::new(path).parent() {
             std::fs::create_dir_all(parent)?;
         }
         let columns = self.columns(&self.conn()?, &rel)?;
-        let source = self.view_source(&rel, &columns, &ViewSpec::sorted(sort))?;
+        let visible: Vec<String> =
+            projection(view, &columns)?.iter().map(|c| quote_ident(&c.name)).collect();
+        let source = self.view_source(&rel, &columns, view)?;
         let tmp = format!(
             "{path}.tmp-{}-{}",
             std::process::id(),
@@ -79,7 +81,8 @@ impl Engine {
         let options = format.copy_options();
         let conn = self.conn()?;
         let written = conn.execute_batch(&format!(
-            "COPY (SELECT * FROM {source}) TO {} {options}",
+            "COPY (SELECT {} FROM {source}) TO {} {options}",
+            visible.join(", "),
             quote_literal(&tmp)
         ));
         if let Err(err) = written {
@@ -94,27 +97,24 @@ impl Engine {
         Ok(())
     }
 
-    /// The relation as tab-separated text with a header row; NULL becomes an
-    /// empty field.
-    pub fn copy_relation_tsv(&self, id: &str, sort: &[SortKey]) -> EngineResult<String> {
-        let rel = self.fresh_relation(id)?;
-        let conn = self.conn()?;
-        let row_count: i64 = conn.query_row(
-            &format!("SELECT count(*) FROM {}", rel.qualified()),
-            [],
-            |row| row.get(0),
-        )?;
-        if row_count as u64 > TSV_ROW_LIMIT {
+    /// The view's rows and visible columns as tab-separated text with a
+    /// header row; NULL becomes an empty field.
+    pub fn copy_relation_tsv(&self, id: &str, view: &ViewSpec) -> EngineResult<String> {
+        let row_count = self.count_rows(id, view)?;
+        if row_count > TSV_ROW_LIMIT {
             return Err(EngineError::new(
                 ErrorKind::Unsupported,
                 format!(
-                    "Table has {row_count} rows; copying is limited to 200,000 rows. Use Save instead."
+                    "{row_count} rows to copy; copying is limited to 200,000 rows. Use Save instead."
                 ),
             ));
         }
 
-        let columns = self.columns(&conn, &rel)?;
-        let source = self.view_source(&rel, &columns, &ViewSpec::sorted(sort))?;
+        let rel = self.fresh_relation(id)?;
+        let conn = self.conn()?;
+        let all_columns = self.columns(&conn, &rel)?;
+        let columns = projection(view, &all_columns)?;
+        let source = self.view_source(&rel, &all_columns, view)?;
         let mut stmt = conn.prepare(&format!("SELECT {} FROM {source}", select_list(&columns)))?;
         let width = columns.len();
         let mut lines = vec![columns.iter().map(|c| tsv_field(&c.name)).collect::<Vec<_>>().join("\t")];
@@ -135,6 +135,7 @@ mod tests {
     use super::super::catalog::SortKey;
     use super::super::error::ErrorKind;
     use super::super::test_support::write_fixture;
+    use super::super::view::{Filter, FilterOp};
     use super::super::Engine;
     use super::*;
 
@@ -150,10 +151,10 @@ mod tests {
         for (file, format) in [("out.parquet", ExportFormat::Parquet), ("out.csv", ExportFormat::Csv)] {
             let path = dir.path().join("sub").join(file);
             let path = path.to_string_lossy().to_string();
-            engine.export_relation(&q.id, &path, format, &desc()).unwrap();
+            engine.export_relation(&q.id, &path, format, &ViewSpec::sorted(&desc())).unwrap();
             let info = engine.open_file(&path).unwrap();
             assert_eq!(info.row_count, 10, "{file}");
-            assert_eq!(engine.fetch_rows(&info.id, 0, 1, &super::super::view::ViewSpec::default()).unwrap()[0][0].as_deref(), Some("9"));
+            assert_eq!(engine.fetch_rows(&info.id, 0, 1, &ViewSpec::default()).unwrap()[0][0].as_deref(), Some("9"));
         }
     }
 
@@ -164,10 +165,10 @@ mod tests {
         let path = path.to_string_lossy().to_string();
         let engine = Engine::new(None).unwrap();
         let info = engine.open_file(&path).unwrap();
-        engine.export_relation(&info.id, &path, ExportFormat::Parquet, &desc()).unwrap();
+        engine.export_relation(&info.id, &path, ExportFormat::Parquet, &ViewSpec::sorted(&desc())).unwrap();
 
         assert_eq!(engine.describe_relation(&info.id).unwrap().row_count, 10);
-        assert_eq!(engine.fetch_rows(&info.id, 0, 1, &super::super::view::ViewSpec::default()).unwrap()[0][0].as_deref(), Some("9"));
+        assert_eq!(engine.fetch_rows(&info.id, 0, 1, &ViewSpec::default()).unwrap()[0][0].as_deref(), Some("9"));
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
@@ -186,7 +187,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let tsv = engine.copy_relation_tsv(&q.id, &[]).unwrap();
+        let tsv = engine.copy_relation_tsv(&q.id, &ViewSpec::default()).unwrap();
         assert_eq!(tsv, "i\ts\n0\tx0\n1\t\n2\tx2");
     }
 
@@ -197,10 +198,10 @@ mod tests {
         let q = engine.run_query("SELECT range AS i, 'a\tb' AS s FROM range(3)", "r", None).unwrap();
         for (file, format) in [("o.tsv", ExportFormat::Tsv), ("o.json", ExportFormat::Json)] {
             let path = dir.path().join(file).to_string_lossy().to_string();
-            engine.export_relation(&q.id, &path, format, &desc()).unwrap();
+            engine.export_relation(&q.id, &path, format, &ViewSpec::sorted(&desc())).unwrap();
             let info = engine.open_file(&path).unwrap();
             assert_eq!(info.row_count, 3, "{file}");
-            let rows = engine.fetch_rows(&info.id, 0, 1, &super::super::view::ViewSpec::default()).unwrap();
+            let rows = engine.fetch_rows(&info.id, 0, 1, &ViewSpec::default()).unwrap();
             assert_eq!(rows[0], [Some("2".to_string()), Some("a\tb".to_string())], "{file}");
         }
     }
@@ -220,7 +221,7 @@ mod tests {
         let q = engine
             .run_query("SELECT 'a\tb' AS x, 'line1\nline2' AS y, 'say \"hi\"' AS z", "r", None)
             .unwrap();
-        let tsv = engine.copy_relation_tsv(&q.id, &[]).unwrap();
+        let tsv = engine.copy_relation_tsv(&q.id, &ViewSpec::default()).unwrap();
         assert_eq!(tsv, "x\ty\tz\n\"a\tb\"\t\"line1\nline2\"\t\"say \"\"hi\"\"\"");
     }
 
@@ -228,8 +229,63 @@ mod tests {
     fn tsv_limit() {
         let engine = Engine::new(None).unwrap();
         let q = engine.run_query("SELECT range AS i FROM range(200001)", "r", None).unwrap();
-        let err = engine.copy_relation_tsv(&q.id, &[]).unwrap_err();
+        let err = engine.copy_relation_tsv(&q.id, &ViewSpec::default()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Unsupported);
         assert!(err.message.contains("200,000"), "{}", err.message);
+    }
+
+    /// `s in ["v1"]`, columns `[s, i]`, sorted by `i` descending.
+    fn v1_view() -> ViewSpec {
+        ViewSpec {
+            sort: desc(),
+            filters: vec![Filter { column: "s".into(), op: FilterOp::In { values: vec![Some("v1".into())] } }],
+            search: None,
+            columns: Some(vec!["s".into(), "i".into()]),
+        }
+    }
+
+    fn v_fixture(engine: &Engine) -> String {
+        let sql = "SELECT range AS i, 'v' || (range % 3) AS s, range * 2 AS other FROM range(10)";
+        engine.run_query(sql, "r", None).unwrap().id
+    }
+
+    #[test]
+    fn export_filtered_projected() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let id = v_fixture(&engine);
+        for (file, format) in [("o.parquet", ExportFormat::Parquet), ("o.csv", ExportFormat::Csv)] {
+            let path = dir.path().join(file).to_string_lossy().to_string();
+            engine.export_relation(&id, &path, format, &v1_view()).unwrap();
+            let info = engine.open_file(&path).unwrap();
+            let names: Vec<_> = info.columns.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["s", "i"], "{file}");
+            assert_eq!(info.row_count, 3, "{file}");
+            let rows = engine.fetch_rows(&info.id, 0, 1, &ViewSpec::default()).unwrap();
+            assert_eq!(rows[0], [Some("v1".to_string()), Some("7".to_string())], "{file}");
+        }
+    }
+
+    #[test]
+    fn tsv_filtered_projected() {
+        let engine = Engine::new(None).unwrap();
+        let id = v_fixture(&engine);
+        let tsv = engine.copy_relation_tsv(&id, &v1_view()).unwrap();
+        assert_eq!(tsv, "s\ti\nv1\t7\nv1\t4\nv1\t1");
+    }
+
+    #[test]
+    fn tsv_limit_counts_filtered_rows() {
+        let engine = Engine::new(None).unwrap();
+        let q = engine.run_query("SELECT range AS i FROM range(300000)", "r", None).unwrap();
+        let view = ViewSpec {
+            filters: vec![Filter {
+                column: "i".into(),
+                op: FilterOp::Between { min: None, max: Some("9".into()) },
+            }],
+            ..Default::default()
+        };
+        let tsv = engine.copy_relation_tsv(&q.id, &view).unwrap();
+        assert_eq!(tsv.lines().count(), 11);
     }
 }

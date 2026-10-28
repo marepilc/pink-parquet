@@ -49,6 +49,7 @@ pub enum FilterOp {
 }
 
 impl ViewSpec {
+    #[cfg(test)]
     pub fn sorted(sort: &[SortKey]) -> Self {
         ViewSpec { sort: sort.to_vec(), ..Default::default() }
     }

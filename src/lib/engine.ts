@@ -159,9 +159,9 @@ export function columnValues(id: string, column: string, view: ViewSpec, prefix?
 
 export const EXPORT_EXTENSIONS = ['parquet', 'csv', 'tsv', 'json']
 
-/** Writes the relation to `path`; the format follows the file extension. */
-export function exportRelation(id: string, path: string, sort: SortKey[]) {
-    return invoke<void>('export_relation', {id, path, format: null, sort})
+/** Writes the view's rows and visible columns to `path`; the format follows the file extension. */
+export function exportRelation(id: string, path: string, view: ViewSpec) {
+    return invoke<void>('export_relation', {id, path, format: null, view})
 }
 
 /** Files the OS asked to open before the frontend was listening. */
@@ -169,8 +169,8 @@ export function takeOpenFiles() {
     return invoke<string[]>('take_open_files')
 }
 
-export function copyRelationTsv(id: string, sort: SortKey[]) {
-    return invoke<string>('copy_relation_tsv', {id, sort})
+export function copyRelationTsv(id: string, view: ViewSpec) {
+    return invoke<string>('copy_relation_tsv', {id, view})
 }
 
 /** Drops every relation; called once when the frontend starts. */

@@ -409,7 +409,7 @@
     try {
       const relationId = dataStore.displayRelationId()
       if (!relationId) throw new Error('No data loaded')
-      const tableData = await copyRelationTsv(relationId, sortStates)
+      const tableData = await copyRelationTsv(relationId, sortedView(sortStates))
       await navigator.clipboard.writeText(tableData)
     } catch (error) {
       console.error('Error copying table:', errorMessage(error))
