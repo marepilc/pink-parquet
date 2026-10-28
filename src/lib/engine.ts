@@ -134,3 +134,8 @@ export function exportRelation(
 export function copyRelationTsv(id: string, sort: SortKey[]) {
     return invoke<string>('copy_relation_tsv', {id, sort})
 }
+
+/** Drops every relation; called once when the frontend starts. */
+export function resetEngine() {
+    return invoke<void>('reset_engine')
+}

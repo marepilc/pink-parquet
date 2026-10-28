@@ -273,6 +273,7 @@ pub fn run() {
             commands::data::column_histogram,
             commands::data::export_relation,
             commands::data::copy_relation_tsv,
+            commands::data::reset_engine,
             load_settings,
             save_settings,
             minimize_window,

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import {cancelQuery, errorMessage, fetchRows, isEngineError, runQuery} from '$lib/engine'
+    import {cancelQuery, closeRelation, errorMessage, fetchRows, isEngineError, runQuery} from '$lib/engine'
     import {dataStore} from '$lib/stores/dataStore.svelte'
     import {tooltipStore} from '$lib/stores/tooltipStore.svelte'
     import SqlEditor from '$lib/components/SqlEditor.svelte'
@@ -165,9 +165,20 @@
         session.runId = runId
         dataStore.setLoading(true, session.id, true)
 
+        // The tab may be closed while the query runs; then drop a result it
+        // created instead of bringing the tab back.
+        const isOpen = () => dataStore.sessions.some((s) => s.id === session.id)
         try {
             const info = await runQuery(q, runId, target)
+            if (!isOpen()) {
+                if (!target.id) await closeRelation(info.id).catch(() => {})
+                return
+            }
             const rows = await fetchRows(info.id, 0, 100, [])
+            if (!isOpen()) {
+                if (!target.id) await closeRelation(info.id).catch(() => {})
+                return
+            }
             session.sortStates = []
             dataStore.addQuerySession(q, {info, rows}, session.id, label)
             dataStore.setLoading(false, session.id, true)

@@ -55,19 +55,37 @@ impl Engine {
             rel.qualified(),
             order_by(sort)
         ))?;
+        if self.install_sort_cache(rel, sort, &table)? {
+            return Ok(format!("cache.{}", quote_ident(&table)));
+        }
+        // The data changed while the cache was built: read it fresh, sorted.
+        Ok(format!("(SELECT * FROM {} ORDER BY {})", rel.qualified(), order_by(sort)))
+    }
 
-        let previous = {
+    /// Stores `table` as the relation's sort cache and drops the previous one.
+    /// If the relation was closed or its data changed since `rel` was taken,
+    /// `table` is stale: it is dropped instead and `false` is returned.
+    pub(crate) fn install_sort_cache(
+        &self,
+        rel: &Relation,
+        sort: &[SortKey],
+        table: &str,
+    ) -> EngineResult<bool> {
+        let (installed, drop) = {
             let mut catalog = self.catalog.lock().unwrap();
             match catalog.get_mut(&rel.id) {
-                Some(r) => r.sort_cache.replace((sort.to_vec(), table.clone())),
-                // Closed meanwhile: the new table is the one to drop.
-                None => Some((Vec::new(), table.clone())),
+                Some(r) if r.generation == rel.generation => {
+                    let old = r.sort_cache.replace((sort.to_vec(), table.to_string()));
+                    (true, old.map(|(_, t)| t))
+                }
+                _ => (false, Some(table.to_string())),
             }
         };
-        if let Some((_, old)) = previous {
-            conn.execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(&old)))?;
+        if let Some(old) = drop {
+            self.conn()?
+                .execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(&old)))?;
         }
-        Ok(format!("cache.{}", quote_ident(&table)))
+        Ok(installed)
     }
 
     pub fn fetch_rows(
@@ -102,6 +120,8 @@ impl Engine {
             for rel in catalog.relations_mut() {
                 if rel.path.as_deref() == Some(path) {
                     ids.push(rel.id.clone());
+                    rel.generation += 1;
+                    rel.columns = None;
                     if let Some((_, table)) = rel.sort_cache.take() {
                         dropped.push(table);
                     }
@@ -227,6 +247,42 @@ mod tests {
         assert_eq!(engine.invalidate_path(&path), std::slice::from_ref(&id));
         assert!(engine.relation(&id).unwrap().sort_cache.is_none());
         assert!(cache_tables(&engine).is_empty());
+    }
+
+    #[test]
+    fn stale_sort_cache_is_not_installed() {
+        let engine = Engine::new(None).unwrap();
+        let q = engine.run_query("SELECT range AS i FROM range(5)", "r1", None).unwrap();
+        // A sort cache built from the data before a re-run finished...
+        let before = engine.relation(&q.id).unwrap();
+        let conn = engine.conn().unwrap();
+        conn.execute_batch("CREATE TABLE cache.stale AS SELECT * FROM results.query ORDER BY i DESC")
+            .unwrap();
+        let target = Some(super::super::query::QueryTarget { id: Some(q.id.clone()), name: None });
+        engine.run_query("SELECT 42 AS i", "r2", target).unwrap();
+
+        // ...must not be installed once the relation has moved on.
+        let installed = engine.install_sort_cache(&before, &[key("i", false)], "stale").unwrap();
+        assert!(!installed);
+        assert!(engine.relation(&q.id).unwrap().sort_cache.is_none());
+        assert!(cache_tables(&engine).is_empty());
+        let rows = engine.fetch_rows(&q.id, 0, 10, &[key("i", false)]).unwrap();
+        assert_eq!(rows, [[Some("42".to_string())]]);
+    }
+
+    #[test]
+    fn caches_columns_until_invalidated() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let path = write_fixture(dir.path(), "t.csv", "SELECT 1 AS a");
+        let path = path.to_string_lossy().to_string();
+        let id = engine.open_file(&path).unwrap().id;
+        assert!(engine.relation(&id).unwrap().columns.is_some());
+
+        write_fixture(dir.path(), "t.csv", "SELECT 1 AS a, 2 AS b");
+        engine.invalidate_path(&path);
+        assert!(engine.relation(&id).unwrap().columns.is_none());
+        assert_eq!(engine.fetch_rows(&id, 0, 10, &[]).unwrap()[0].len(), 2);
     }
 
     #[test]

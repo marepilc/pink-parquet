@@ -111,3 +111,8 @@ pub async fn copy_relation_tsv(
 ) -> EngineResult<String> {
     blocking(&engine, move |e| e.copy_relation_tsv(&id, &sort)).await
 }
+
+#[tauri::command]
+pub async fn reset_engine(engine: EngineState<'_>) -> EngineResult<()> {
+    blocking(&engine, |e| e.reset()).await
+}

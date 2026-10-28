@@ -93,9 +93,9 @@
                             // and SQL view is shown for editor sessions
                             dataStore.isSqlTabActive = !!session.isQueryEditor
                         }}
-                        onClose={() => {
+                        onClose={async () => {
             const wasLastSession = dataStore.sessions.length === 1
-            dataStore.removeSession(session.id)
+            await dataStore.removeSession(session.id)
 
             // Navigate to landing if no sessions left
             if (wasLastSession) {

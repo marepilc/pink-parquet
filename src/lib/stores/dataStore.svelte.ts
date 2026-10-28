@@ -709,6 +709,9 @@ export const dataStore = {
                 ? await describeRelation(session.fileRelationId)
                 : await openFile(filePath)
             session.fileRelationId = info.id
+            // A reloaded file may have lost columns the tab was sorted by.
+            const names = new Set(info.columns.map((c) => c.name))
+            session.sortStates = session.sortStates.filter((s) => names.has(s.column))
             const rows = await fetchRows(info.id, 0, FIRST_PAGE, session.sortStates)
             this.setData({info, rows}, sessionId, false)
 

@@ -1,10 +1,12 @@
 <script lang="ts">
   import { dataStore } from '$lib/stores/dataStore.svelte'
+  import { message } from '@tauri-apps/plugin-dialog'
   import {
     columnHistogram,
     copyRelationTsv,
     errorMessage,
     fetchRows,
+    isEngineError,
     relationStats,
     type ColumnInfo,
     type Row,
@@ -207,7 +209,7 @@
   }
 
   async function handleSortClick(columnName: string, ascending: boolean) {
-    if (!dataStore.activeSession?.path) return
+    if (!dataStore.displayRelationId()) return
 
     const existingIndex = sortStates.findIndex((s) => s.column === columnName)
     let newSortStates = [...sortStates]
@@ -267,14 +269,14 @@
     const current = dataStore.data
     const relationId = dataStore.displayRelationId(session)
     if (!relationId || !current) return
-    dataStore.setLoading(true, undefined, isQuery)
+    dataStore.setLoading(true, session.id, isQuery)
 
     try {
-      const newRows = await fetchRows(relationId, 0, BATCH_SIZE, sortStates)
-      dataStore.setData({ info: current.info, rows: newRows }, undefined, isQuery)
+      const newRows = await fetchRows(relationId, 0, BATCH_SIZE, session.sortStates)
+      dataStore.setData({ info: current.info, rows: newRows }, session.id, isQuery)
     } catch (error) {
       console.error('Error reloading data:', error)
-      dataStore.setError(errorMessage(error))
+      dataStore.setError(errorMessage(error), session.id)
     }
   }
 
@@ -285,14 +287,14 @@
     const relationId = dataStore.displayRelationId(session)
     if (!relationId) return
     const isQuery = shouldUseSqlQuery(session)
-    dataStore.setLoadingMore(true, undefined, isQuery)
+    dataStore.setLoadingMore(true, session.id, isQuery)
 
     try {
-      const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, sortStates)
-      dataStore.appendRows(newRows, undefined, isQuery)
+      const newRows = await fetchRows(relationId, loadedRows, BATCH_SIZE, session.sortStates)
+      dataStore.appendRows(newRows, session.id, isQuery)
     } catch (error) {
       console.error('Error loading more rows:', error)
-      dataStore.setLoadingMore(false, undefined, isQuery)
+      dataStore.setLoadingMore(false, session.id, isQuery)
     }
   }
 
@@ -410,6 +412,12 @@
       await navigator.clipboard.writeText(tableData)
     } catch (error) {
       console.error('Error copying table:', errorMessage(error))
+      if (isEngineError(error) && error.kind === 'unsupported') {
+        // e.g. over the row limit: say so instead of copying a partial table
+        closeContextMenu()
+        await message(error.message, { title: 'Copy table', kind: 'warning' })
+        return
+      }
       // Fallback to copying loaded rows if a backend fails
       const tableData = rows.map(rowToTsv).join('\n')
       await navigator.clipboard.writeText(tableData)

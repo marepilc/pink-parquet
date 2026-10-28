@@ -13,7 +13,7 @@
     import {goto} from '$app/navigation'
     import type {UnlistenFn} from '@tauri-apps/api/event'
     import {loadDataFile, openDataFiles, saveActiveAs} from '$lib/fileActions'
-    import {isSupportedDataFile, type FileChangedPayload} from '$lib/engine'
+    import {isSupportedDataFile, resetEngine, type FileChangedPayload} from '$lib/engine'
     import {type} from '@tauri-apps/plugin-os'
 
     interface Props {
@@ -108,6 +108,9 @@
         const osType = await type()
         isMacOS = osType === 'macos'
         isLinux = osType === 'linux'
+
+        // Drop relations left over from a previous page load
+        await resetEngine().catch((e) => console.error('Failed to reset engine:', e))
 
         // Initialize settings
         await settingsStore.init()

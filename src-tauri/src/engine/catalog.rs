@@ -1,5 +1,6 @@
 //! Relation catalog: ids, SQL names and identifier quoting.
 
+use super::ColumnInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -66,6 +67,12 @@ pub struct Relation {
     pub path: Option<String>,
     /// Sort the cache table was built for, and the cache table's name.
     pub sort_cache: Option<(Vec<SortKey>, String)>,
+    /// Columns as last described; `None` until described or after the data
+    /// changed.
+    pub columns: Option<Vec<ColumnInfo>>,
+    /// Bumped whenever the underlying data changes, so work started on an
+    /// older snapshot can tell it is stale.
+    pub generation: u64,
 }
 
 impl Relation {
@@ -128,6 +135,10 @@ impl Catalog {
 
     pub fn relations_mut(&mut self) -> impl Iterator<Item = &mut Relation> {
         self.relations.values_mut()
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.relations.keys().cloned().collect()
     }
 }
 

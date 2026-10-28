@@ -74,6 +74,8 @@ impl Engine {
                     kind: RelationKind::Query,
                     path: None,
                     sort_cache: None,
+                    columns: None,
+                    generation: 0,
                 };
                 // Reserve the name while the query runs.
                 catalog.insert(rel.clone());
@@ -107,12 +109,11 @@ impl Engine {
             "CREATE OR REPLACE VIEW main.{name} AS SELECT * FROM {}",
             rel.qualified()
         ))?;
-        let old_cache = self
-            .catalog
-            .lock()
-            .unwrap()
-            .get_mut(&rel.id)
-            .and_then(|r| r.sort_cache.take());
+        let old_cache = self.catalog.lock().unwrap().get_mut(&rel.id).and_then(|r| {
+            r.generation += 1;
+            r.columns = None;
+            r.sort_cache.take()
+        });
         if let Some((_, table)) = old_cache {
             conn.execute_batch(&format!("DROP TABLE IF EXISTS cache.{}", quote_ident(&table)))?;
         }

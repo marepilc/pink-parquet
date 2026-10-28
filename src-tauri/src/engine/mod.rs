@@ -154,7 +154,25 @@ impl Engine {
             .ok_or_else(|| EngineError::new(ErrorKind::NotFound, format!("Relation {id} not found")))
     }
 
+    /// The relation's columns, from the catalog cache when available.
     pub(crate) fn columns(&self, conn: &Connection, rel: &Relation) -> EngineResult<Vec<ColumnInfo>> {
+        if let Some(columns) = &rel.columns {
+            return Ok(columns.clone());
+        }
+        let columns = self.describe_columns(conn, rel)?;
+        self.store_columns(rel, &columns);
+        Ok(columns)
+    }
+
+    fn store_columns(&self, rel: &Relation, columns: &[ColumnInfo]) {
+        if let Some(r) = self.catalog.lock().unwrap().get_mut(&rel.id) {
+            if r.generation == rel.generation {
+                r.columns = Some(columns.to_vec());
+            }
+        }
+    }
+
+    fn describe_columns(&self, conn: &Connection, rel: &Relation) -> EngineResult<Vec<ColumnInfo>> {
         let mut stmt = conn.prepare(&format!("DESCRIBE SELECT * FROM {}", rel.qualified()))?;
         let rows = stmt.query_map([], |row| {
             let name: String = row.get("column_name")?;
@@ -198,6 +216,8 @@ impl Engine {
                 kind: RelationKind::File,
                 path: Some(path.to_string()),
                 sort_cache: None,
+                columns: None,
+                generation: 0,
             };
             // Reserve the name before releasing the lock.
             catalog.insert(relation.clone());
@@ -219,7 +239,8 @@ impl Engine {
     pub fn describe_relation(&self, id: &str) -> EngineResult<RelationInfo> {
         let rel = self.relation(id)?;
         let conn = self.conn()?;
-        let columns = self.columns(&conn, &rel)?;
+        let columns = self.describe_columns(&conn, &rel)?;
+        self.store_columns(&rel, &columns);
         let row_count: i64 = conn.query_row(
             &format!("SELECT count(*) FROM {}", rel.qualified()),
             [],
@@ -276,6 +297,20 @@ impl Engine {
             }
         }
         self.describe_relation(id)
+    }
+
+    /// Drops every relation and interrupts running queries. Called when the
+    /// frontend starts, so relations from a previous page load do not linger.
+    pub fn reset(&self) -> EngineResult<()> {
+        for handle in self.running.lock().unwrap().values() {
+            handle.interrupt();
+        }
+        let ids = self.catalog.lock().unwrap().ids();
+        for id in ids {
+            self.close_relation(&id)?;
+        }
+        *self.catalog.lock().unwrap() = Catalog::default();
+        Ok(())
     }
 
     pub fn close_relation(&self, id: &str) -> EngineResult<()> {
@@ -404,6 +439,31 @@ mod tests {
         assert!(is_supported_path("/a/B.PARQUET"));
         assert!(is_supported_path("x.ndjson"));
         assert!(!is_supported_path("x.sql"));
+    }
+
+    #[test]
+    fn reset_drops_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_fixture(dir.path(), "t.parquet", ROWS);
+        let engine = engine();
+        let f = engine.open_file(&path.to_string_lossy()).unwrap();
+        engine.run_query("SELECT * FROM t", "r", Some(query::QueryTarget { id: None, name: Some("query1".into()) })).unwrap();
+        engine.fetch_rows(&f.id, 0, 10, &[catalog::SortKey { column: "i".into(), ascending: false }]).unwrap();
+
+        engine.reset().unwrap();
+        assert!(engine.catalog.lock().unwrap().names().is_empty());
+        let conn = engine.conn().unwrap();
+        let leftovers: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal) + \
+                        (SELECT count(*) FROM duckdb_views() WHERE NOT internal)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftovers, 0);
+        let q = engine.run_query("SELECT 1", "r2", Some(query::QueryTarget { id: None, name: Some("query1".into()) })).unwrap();
+        assert_eq!(q.name, "query1");
     }
 
     #[test]
