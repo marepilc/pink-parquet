@@ -50,9 +50,9 @@ extensions), a dialect-aware SQL editor and charts.
 
 | File | Responsibility |
 |---|---|
-| `mod.rs` | `Engine`: base connection, relation catalog, registry of running queries (`runId -> Arc<InterruptHandle>`). Initialization: disable extension autoinstall/autoload, set `temp_directory` to the app cache dir, set `memory_limit`, create schemas `results` and `cache`. |
+| `mod.rs` | `Engine`: base connection, relation catalog, registry of running queries (`runId -> Arc<InterruptHandle>`). Initialization: disable extension autoinstall/autoload, set `temp_directory` to the app cache dir, keep DuckDB's default `memory_limit` (80% of RAM), create schemas `results` and `cache`. |
 | `catalog.rs` | Register/remove relations, allocate ids (`f1`, `q3`), derive unique safe SQL names (logic of today's `table_name_from_path`, `_2` suffix on collision), quote identifiers and string literals. |
-| `fetch.rs` | Read a page of rows with optional sort; format DuckDB values as text (lists, structs, maps, binary as `0x…`, intervals, dates/timestamps); NULL stays `None`. |
+| `fetch.rs` | Read a page of rows with optional sort; values are rendered as text by DuckDB itself (`CAST(col AS VARCHAR)`), except binary which becomes lowercase `0x…` hex; NULL stays `None`. |
 | `stats.rs` | Column statistics and histogram computed in SQL. |
 | `metadata.rs` | File metadata: size and dates from `fs`; row groups and compression from DuckDB `parquet_metadata()`. |
 | `export.rs` | `COPY … TO` Parquet/CSV; TSV text for the clipboard. |
@@ -75,6 +75,7 @@ RelationInfo {
   kind: "file" | "query",
   columns: ColumnInfo[],
   row_count: number,
+  null_count: number | null, // total NULL cells; status bar
   file_meta?: FileMeta     // files only
 }
 
@@ -103,6 +104,8 @@ FileMeta {
   `unsupported`.
 - `row_count` for files is `count(*)` over the view (cheap for Parquet; a full
   scan for CSV/JSON).
+- `null_count` for Parquet comes from `parquet_metadata()` null statistics when
+  every column chunk has them; otherwise it is computed with SQL.
 
 ### Commands
 
@@ -117,7 +120,7 @@ FileMeta {
 | `fetch_rows(id, offset, limit, sort) -> (string \| null)[][]` | Page of rows. |
 | `relation_stats(id) -> Record<column, Record<key, value>>` | Statistics for all columns. |
 | `column_histogram(id, column, bins?) -> HistogramData` | Histogram of one numeric column (default 20 bins). |
-| `export_relation(id, path, format, sort)` | Write `parquet` or `csv`, respecting the current sort. |
+| `export_relation(id, path, format, sort)` | Write `parquet` or `csv`, respecting the current sort. Writes to a temporary file next to `path` and renames it, so saving over an open source file is safe. |
 | `copy_relation_tsv(id, sort) -> string` | TSV with header; refuses above 200,000 rows with a clear error. |
 
 `engine_version` stays as is.
@@ -126,8 +129,10 @@ Statistics keep today's keys so the stats popover does not change:
 `null_values` for every column; `min`, `max`, `mean`, `median`,
 `percentile_25`, `percentile_75` (linear interpolation, i.e. `quantile_cont`)
 for integer and float columns; `true_count`, `false_count` for booleans;
-nothing extra for temporal columns; `unique_values` for every other kind
-(string, decimal, binary, nested, other). `HistogramData` keeps `{ bins, counts, min, max }` with the current
+nothing extra for temporal columns; `unique_values` (distinct non-NULL
+values) for every other kind (string, decimal, binary, nested, other). A
+column whose aggregate DuckDB cannot compute gets `null_values` only; it never
+fails the whole call. `HistogramData` keeps `{ bins, counts, min, max }` with the current
 edge cases (a constant column gives one bin; NULLs are skipped).
 
 ### Sorting and paging
@@ -182,9 +187,9 @@ Commands return `EngineError { kind, message }` with
   `Row = (string | null)[]`, `EngineError`) and one wrapper per command. All
   data `invoke` calls go through it.
 - `dataStore`:
-  - `FileSession` gets `relationId` (from `open_file` for file tabs, from
-    `run_query` for editor and result tabs) and `queryRelationId` for a file
-    tab with SQL applied (today's `rawData`/`queryData` split).
+  - `FileSession` gets `fileRelationId` (from `open_file`, for tabs with a
+    path) and `queryRelationId` (from `run_query`, for editor and result tabs
+    and for a file tab with SQL applied; today's `rawData`/`queryData` split).
   - `ParquetData` becomes `{ info: RelationInfo, rows: Row[] }`.
   - `getTableNames`, `getQueryResults` and passing `allFiles` are removed.
   - The tab label may differ from the SQL name (e.g. "query1 results"); the SQL
