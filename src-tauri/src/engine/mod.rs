@@ -237,6 +237,8 @@ impl Engine {
                 sort_cache: None,
                 columns: None,
                 generation: 0,
+                materialized: extension(path) != "parquet",
+                stale: false,
             };
             // Reserve the name before releasing the lock.
             catalog.insert(relation.clone());
@@ -244,7 +246,8 @@ impl Engine {
         };
 
         let created = conn.execute_batch(&format!(
-            "CREATE VIEW {} AS SELECT * FROM {reader}",
+            "CREATE {} {} AS SELECT * FROM {reader}",
+            relation.file_object(),
             relation.qualified()
         ));
         if let Err(err) = created {
@@ -254,8 +257,29 @@ impl Engine {
         self.describe_relation(&relation.id)
     }
 
-    pub fn describe_relation(&self, id: &str) -> EngineResult<RelationInfo> {
+    /// The relation, after reloading a materialized file that changed.
+    pub(crate) fn fresh_relation(&self, id: &str) -> EngineResult<Relation> {
         let rel = self.relation(id)?;
+        if !rel.stale {
+            return Ok(rel);
+        }
+        let path = rel.path.as_deref().unwrap_or_default();
+        let reader = reader_sql(path)
+            .ok_or_else(|| EngineError::new(ErrorKind::Unsupported, "Unsupported file type"))?;
+        self.conn()?.execute_batch(&format!(
+            "CREATE OR REPLACE TABLE {} AS SELECT * FROM {reader}",
+            rel.qualified()
+        ))?;
+        if let Some(r) = self.catalog.lock().unwrap().get_mut(id) {
+            if r.generation == rel.generation {
+                r.stale = false;
+            }
+        }
+        self.relation(id)
+    }
+
+    pub fn describe_relation(&self, id: &str) -> EngineResult<RelationInfo> {
+        let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let columns = self.describe_columns(&conn, &rel)?;
         self.store_columns(&rel, &columns);
@@ -301,9 +325,11 @@ impl Engine {
         } else {
             let new_ident = quote_ident(&new_name);
             let statements = match rel.kind {
-                RelationKind::File => {
-                    format!("ALTER VIEW {} RENAME TO {new_ident};", rel.qualified())
-                }
+                RelationKind::File => format!(
+                    "ALTER {} {} RENAME TO {new_ident};",
+                    rel.file_object(),
+                    rel.qualified()
+                ),
                 RelationKind::Query => format!(
                     "ALTER TABLE {} RENAME TO {new_ident};
                      DROP VIEW IF EXISTS main.{};
@@ -349,7 +375,9 @@ impl Engine {
         let rel = self.relation(id)?;
         let conn = self.conn()?;
         let mut sql = match rel.kind {
-            RelationKind::File => format!("DROP VIEW IF EXISTS {};", rel.qualified()),
+            RelationKind::File => {
+                format!("DROP {} IF EXISTS {};", rel.file_object(), rel.qualified())
+            }
             RelationKind::Query => format!(
                 "DROP VIEW IF EXISTS main.{name}; DROP TABLE IF EXISTS {};",
                 rel.qualified(),
@@ -491,6 +519,30 @@ mod tests {
         let info = engine.open_file(&path.to_string_lossy()).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(engine.fetch_rows(&info.id, 0, 10, &[]).is_err());
+    }
+
+    #[test]
+    fn text_files_are_materialized_and_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine();
+        let path = write_fixture(dir.path(), "t.csv", "SELECT range AS i FROM range(5)");
+        let path = path.to_string_lossy().to_string();
+        let info = engine.open_file(&path).unwrap();
+        let conn = engine.conn().unwrap();
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM duckdb_tables() WHERE table_name = 't'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tables, 1, "CSV should be loaded into a table");
+
+        write_fixture(dir.path(), "t.csv", "SELECT range AS i FROM range(7)");
+        engine.invalidate_path(&path);
+        assert_eq!(engine.describe_relation(&info.id).unwrap().row_count, 7);
+        assert_eq!(engine.fetch_rows(&info.id, 6, 10, &[]).unwrap()[0][0].as_deref(), Some("6"));
+
+        let renamed = engine.rename_relation(&info.id, "u").unwrap();
+        assert_eq!(renamed.row_count, 7);
+        engine.close_relation(&info.id).unwrap();
+        assert!(conn.execute_batch("SELECT * FROM u").is_err());
     }
 
     #[test]

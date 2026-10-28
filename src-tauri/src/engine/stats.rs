@@ -92,7 +92,7 @@ fn run_aggregates(
 
 impl Engine {
     pub fn relation_stats(&self, id: &str) -> EngineResult<HashMap<String, ColumnStats>> {
-        let rel = self.relation(id)?;
+        let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let columns = self.columns(&conn, &rel)?;
         let source = rel.qualified();
@@ -123,7 +123,7 @@ impl Engine {
         column: &str,
         bins: Option<u32>,
     ) -> EngineResult<HistogramData> {
-        let rel = self.relation(id)?;
+        let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let info = self
             .columns(&conn, &rel)?

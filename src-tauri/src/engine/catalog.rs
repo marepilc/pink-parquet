@@ -73,10 +73,24 @@ pub struct Relation {
     /// Bumped whenever the underlying data changes, so work started on an
     /// older snapshot can tell it is stale.
     pub generation: u64,
+    /// A file loaded into a table (CSV/JSON) rather than read through a view
+    /// (Parquet), so paging does not re-parse the text file.
+    pub materialized: bool,
+    /// The file changed since it was loaded; reload before the next read.
+    pub stale: bool,
 }
 
 impl Relation {
     /// Schema-qualified, quoted name of the relation's data.
+    /// `VIEW` or `TABLE`: the kind of object behind `main."name"` for files.
+    pub fn file_object(&self) -> &'static str {
+        if self.materialized {
+            "TABLE"
+        } else {
+            "VIEW"
+        }
+    }
+
     pub fn qualified(&self) -> String {
         let schema = match self.kind {
             RelationKind::File => "main",

@@ -76,6 +76,8 @@ impl Engine {
                     sort_cache: None,
                     columns: None,
                     generation: 0,
+                    materialized: false,
+                    stale: false,
                 };
                 // Reserve the name while the query runs.
                 catalog.insert(rel.clone());

@@ -95,7 +95,7 @@ impl Engine {
         limit: u64,
         sort: &[SortKey],
     ) -> EngineResult<Vec<Vec<Option<String>>>> {
-        let rel = self.relation(id)?;
+        let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let columns = self.columns(&conn, &rel)?;
         let source = self.sorted_source(&rel, sort)?;
@@ -122,6 +122,7 @@ impl Engine {
                     ids.push(rel.id.clone());
                     rel.generation += 1;
                     rel.columns = None;
+                    rel.stale = rel.materialized;
                     if let Some((_, table)) = rel.sort_cache.take() {
                         dropped.push(table);
                     }

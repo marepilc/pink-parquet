@@ -17,6 +17,41 @@ static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 pub enum ExportFormat {
     Parquet,
     Csv,
+    Tsv,
+    Json,
+}
+
+impl ExportFormat {
+    /// The format a file name asks for, by extension.
+    pub fn from_path(path: &str) -> Option<Self> {
+        let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+        Some(match ext.as_str() {
+            "parquet" => Self::Parquet,
+            "csv" => Self::Csv,
+            "tsv" => Self::Tsv,
+            "json" => Self::Json,
+            _ => return None,
+        })
+    }
+
+    fn copy_options(self) -> &'static str {
+        match self {
+            Self::Parquet => "(FORMAT parquet)",
+            Self::Csv => "(FORMAT csv, HEADER true)",
+            Self::Tsv => "(FORMAT csv, HEADER true, DELIMITER '\t')",
+            Self::Json => "(FORMAT json, ARRAY true)",
+        }
+    }
+}
+
+/// A TSV field as spreadsheets expect it: quoted when it contains a tab,
+/// line break or quote, with inner quotes doubled.
+fn tsv_field(value: &str) -> String {
+    if value.contains(['\t', '\n', '\r', '"']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
 }
 
 impl Engine {
@@ -29,7 +64,7 @@ impl Engine {
         format: ExportFormat,
         sort: &[SortKey],
     ) -> EngineResult<()> {
-        let rel = self.relation(id)?;
+        let rel = self.fresh_relation(id)?;
         if let Some(parent) = Path::new(path).parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -39,10 +74,7 @@ impl Engine {
             std::process::id(),
             NEXT_TMP.fetch_add(1, Ordering::Relaxed)
         );
-        let options = match format {
-            ExportFormat::Parquet => "(FORMAT parquet)",
-            ExportFormat::Csv => "(FORMAT csv, HEADER true)",
-        };
+        let options = format.copy_options();
         let conn = self.conn()?;
         let written = conn.execute_batch(&format!(
             "COPY (SELECT * FROM {source}) TO {} {options}",
@@ -63,7 +95,7 @@ impl Engine {
     /// The relation as tab-separated text with a header row; NULL becomes an
     /// empty field.
     pub fn copy_relation_tsv(&self, id: &str, sort: &[SortKey]) -> EngineResult<String> {
-        let rel = self.relation(id)?;
+        let rel = self.fresh_relation(id)?;
         let conn = self.conn()?;
         let row_count: i64 = conn.query_row(
             &format!("SELECT count(*) FROM {}", rel.qualified()),
@@ -83,10 +115,10 @@ impl Engine {
         let source = self.sorted_source(&rel, sort)?;
         let mut stmt = conn.prepare(&format!("SELECT {} FROM {source}", select_list(&columns)))?;
         let width = columns.len();
-        let mut lines = vec![columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join("\t")];
+        let mut lines = vec![columns.iter().map(|c| tsv_field(&c.name)).collect::<Vec<_>>().join("\t")];
         let rows = stmt.query_map([], |row| {
             (0..width)
-                .map(|i| row.get::<_, Option<String>>(i).map(Option::unwrap_or_default))
+                .map(|i| row.get::<_, Option<String>>(i).map(|v| tsv_field(&v.unwrap_or_default())))
                 .collect::<Result<Vec<_>, _>>()
         })?;
         for row in rows {
@@ -154,6 +186,40 @@ mod tests {
             .unwrap();
         let tsv = engine.copy_relation_tsv(&q.id, &[]).unwrap();
         assert_eq!(tsv, "i\ts\n0\tx0\n1\t\n2\tx2");
+    }
+
+    #[test]
+    fn export_text_formats_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(None).unwrap();
+        let q = engine.run_query("SELECT range AS i, 'a\tb' AS s FROM range(3)", "r", None).unwrap();
+        for (file, format) in [("o.tsv", ExportFormat::Tsv), ("o.json", ExportFormat::Json)] {
+            let path = dir.path().join(file).to_string_lossy().to_string();
+            engine.export_relation(&q.id, &path, format, &desc()).unwrap();
+            let info = engine.open_file(&path).unwrap();
+            assert_eq!(info.row_count, 3, "{file}");
+            let rows = engine.fetch_rows(&info.id, 0, 1, &[]).unwrap();
+            assert_eq!(rows[0], [Some("2".to_string()), Some("a\tb".to_string())], "{file}");
+        }
+    }
+
+    #[test]
+    fn format_from_path() {
+        assert!(matches!(ExportFormat::from_path("a.PARQUET"), Some(ExportFormat::Parquet)));
+        assert!(matches!(ExportFormat::from_path("a.csv"), Some(ExportFormat::Csv)));
+        assert!(matches!(ExportFormat::from_path("a.tsv"), Some(ExportFormat::Tsv)));
+        assert!(matches!(ExportFormat::from_path("a.json"), Some(ExportFormat::Json)));
+        assert!(ExportFormat::from_path("a.xlsx").is_none());
+    }
+
+    #[test]
+    fn tsv_copy_quotes_special_values() {
+        let engine = Engine::new(None).unwrap();
+        let q = engine
+            .run_query("SELECT 'a\tb' AS x, 'line1\nline2' AS y, 'say \"hi\"' AS z", "r", None)
+            .unwrap();
+        let tsv = engine.copy_relation_tsv(&q.id, &[]).unwrap();
+        assert_eq!(tsv, "x\ty\tz\n\"a\tb\"\t\"line1\nline2\"\t\"say \"\"hi\"\"\"");
     }
 
     #[test]

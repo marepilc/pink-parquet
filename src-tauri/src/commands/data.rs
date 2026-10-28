@@ -97,9 +97,15 @@ pub async fn export_relation(
     engine: EngineState<'_>,
     id: String,
     path: String,
-    format: ExportFormat,
+    format: Option<ExportFormat>,
     sort: Vec<SortKey>,
 ) -> EngineResult<()> {
+    let format = format.or_else(|| ExportFormat::from_path(&path)).ok_or_else(|| {
+        EngineError::new(
+            ErrorKind::Unsupported,
+            "Choose a file name ending in .parquet, .csv, .tsv or .json",
+        )
+    })?;
     blocking(&engine, move |e| e.export_relation(&id, &path, format, &sort)).await
 }
 

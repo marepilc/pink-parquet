@@ -8,7 +8,9 @@ use tauri::{AppHandle, Emitter, Manager, Window};
 
 mod commands;
 mod engine;
+mod open_queue;
 use engine::{is_supported_path, Engine};
+use open_queue::OpenQueue;
 
 #[derive(Default)]
 pub struct AppState {
@@ -211,6 +213,25 @@ fn read_text_file(path: String) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
+/// Passes a file the OS asked us to open to the frontend: as an
+/// `open-file` event once it is listening, queued until then.
+fn deliver_open_file(app: &AppHandle, path: String) {
+    if !is_supported_path(&path) {
+        return;
+    }
+    let queue = app.state::<Mutex<OpenQueue>>();
+    let ready = queue.lock().unwrap().push(path);
+    if let Some(path) = ready {
+        let _ = app.emit("open-file", path);
+    }
+}
+
+/// Files queued before the frontend was listening; called once on startup.
+#[tauri::command]
+fn take_open_files(queue: tauri::State<Mutex<OpenQueue>>) -> Vec<String> {
+    queue.lock().unwrap().take()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -222,11 +243,8 @@ pub fn run() {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-            if args.len() > 1 {
-                let file_path = args[1].clone();
-                if is_supported_path(&file_path) {
-                    let _ = app.emit("open-file", file_path);
-                }
+            if let Some(file_path) = args.get(1) {
+                deliver_open_file(app, file_path.clone());
             }
         }))
         .setup(|app: &mut tauri::App| {
@@ -245,22 +263,15 @@ pub fn run() {
                 // The titleBarStyle: "Overlay" in tauri.conf.json allows content under the title bar on macOS
             }
 
-            // Handle file association on Windows
-            let args: Vec<String> = std::env::args().collect();
-            if args.len() > 1 {
-                let file_path = args[1].clone();
-                if is_supported_path(&file_path) {
-                    let app_handle = app.handle().clone();
-                    // Give the frontend some time to load before emitting the event
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(1000));
-                        let _ = app_handle.emit("open-file", file_path);
-                    });
-                }
+            // A file passed on the command line (file association on Windows
+            // and Linux) waits in the queue until the frontend takes it.
+            if let Some(file_path) = std::env::args().nth(1) {
+                deliver_open_file(app.handle(), file_path);
             }
             Ok(())
         })
         .manage(AppState::default())
+        .manage(Mutex::new(OpenQueue::default()))
         .invoke_handler(tauri::generate_handler![
             commands::data::open_file,
             commands::data::run_query,
@@ -282,6 +293,7 @@ pub fn run() {
             close_window,
             is_maximized,
             read_text_file,
+            take_open_files,
             start_watching,
             stop_watching,
             engine_version
@@ -294,14 +306,7 @@ pub fn run() {
             if let tauri::RunEvent::Opened { urls } = _event {
                 for url in urls {
                     if let Ok(path) = url.to_file_path() {
-                        let path_str = path.to_string_lossy().to_string();
-                        if is_supported_path(&path_str) {
-                            let app_clone = _app.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(1000));
-                                let _ = app_clone.emit("open-file", path_str);
-                            });
-                        }
+                        deliver_open_file(_app, path.to_string_lossy().to_string());
                     }
                 }
             }
