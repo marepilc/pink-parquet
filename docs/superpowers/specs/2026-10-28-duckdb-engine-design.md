@@ -40,7 +40,7 @@ extensions), a dialect-aware SQL editor and charts.
 |---|---|
 | API | Replace the 11 data commands with a relation-based API. |
 | Query results | Materialized as tables when the query runs. |
-| File sources | Registered as views over `read_parquet` / `read_csv_auto` / `read_json_auto`. |
+| File sources | Parquet: a view over `read_parquet`. CSV/TSV/JSON: loaded into a table on open (paging a view would re-parse the text file for every page); reloaded on the next read after the file changes. |
 | Polars | Removed entirely in this step, no fallback. |
 | Concurrency | One shared in-memory database; each command uses its own `try_clone()` connection inside `spawn_blocking`; `async` Tauri commands. |
 
@@ -92,9 +92,10 @@ FileMeta {
 }
 ```
 
-- A file is a view `main."<name>"` over the reader for its extension
-  (`.parquet`, `.csv`, `.tsv`, `.json`, `.jsonl`/`.ndjson`). Other extensions
-  return `unsupported`.
+- A Parquet file is a view `main."<name>"` over `read_parquet`; a CSV/TSV/
+  JSON/NDJSON file is a table `main."<name>"` loaded from its reader. Other
+  extensions return `unsupported`. Names that are reserved DuckDB keywords get
+  a trailing `_`.
 - A query result is a table `results."<name>"` created with
   `CREATE OR REPLACE TABLE results."<name>" AS <sql>`, plus a view
   `main."<name>"` over it so SQL can use `FROM <name>` without a schema prefix.
@@ -120,8 +121,10 @@ FileMeta {
 | `fetch_rows(id, offset, limit, sort) -> (string \| null)[][]` | Page of rows. |
 | `relation_stats(id) -> Record<column, Record<key, value>>` | Statistics for all columns. |
 | `column_histogram(id, column, bins?) -> HistogramData` | Histogram of one numeric column (default 20 bins). |
-| `export_relation(id, path, format, sort)` | Write `parquet` or `csv`, respecting the current sort. Writes to a temporary file next to `path` and renames it, so saving over an open source file is safe. |
-| `copy_relation_tsv(id, sort) -> string` | TSV with header; refuses above 200,000 rows with a clear error. |
+| `export_relation(id, path, format?, sort)` | Write `parquet`, `csv`, `tsv` or `json` (format from the extension when omitted), respecting the current sort. Writes to a temporary file next to `path` and renames it, so saving over an open source file is safe. |
+| `copy_relation_tsv(id, sort) -> string` | TSV with header (fields with tabs, line breaks or quotes are quoted); refuses above 200,000 rows with a clear error. |
+| `reset_engine()` | Drop every relation; called when the frontend starts. |
+| `take_open_files() -> string[]` | Files the OS asked to open before the frontend listened (replaces the delayed `open-file` event at startup). |
 
 `engine_version` stays as is.
 
