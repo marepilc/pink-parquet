@@ -284,6 +284,7 @@ pub fn run() {
             commands::data::relation_stats,
             commands::data::column_histogram,
             commands::data::column_values,
+            commands::data::row_detail,
             commands::data::export_relation,
             commands::data::copy_relation_tsv,
             commands::data::reset_engine,

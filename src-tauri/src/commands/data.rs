@@ -3,6 +3,7 @@
 
 use crate::engine::error::{EngineError, EngineResult, ErrorKind};
 use crate::engine::export::ExportFormat;
+use crate::engine::inspect::RowDetail;
 use crate::engine::query::QueryTarget;
 use crate::engine::stats::{ColumnStats, HistogramData, ValueCount};
 use crate::engine::view::ViewSpec;
@@ -109,6 +110,16 @@ pub async fn column_values(
     limit: Option<u32>,
 ) -> EngineResult<Vec<ValueCount>> {
     blocking(&engine, move |e| e.column_values(&id, &column, &view, prefix.as_deref(), limit)).await
+}
+
+#[tauri::command]
+pub async fn row_detail(
+    engine: EngineState<'_>,
+    id: String,
+    view: ViewSpec,
+    index: u64,
+) -> EngineResult<RowDetail> {
+    blocking(&engine, move |e| e.row_detail(&id, &view, index)).await
 }
 
 #[tauri::command]

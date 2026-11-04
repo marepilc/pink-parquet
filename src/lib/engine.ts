@@ -153,6 +153,27 @@ export function columnValues(id: string, column: string, view: ViewSpec, prefix?
     return invoke<ValueCount[]>('column_values', {id, column, view, prefix: prefix ?? null, limit: limit ?? null})
 }
 
+export interface FieldDetail {
+    name: string
+    dtype: string
+    kind: ColumnKind
+    /** As the table shows it; null is NULL. */
+    text: string | null
+    /** `to_json` text of a nested value. */
+    json: string | null
+    hidden: boolean
+}
+
+export interface RowDetail {
+    index: number
+    fields: FieldDetail[]
+}
+
+/** The row at `index` of the view: visible columns in display order, then the hidden ones. */
+export function rowDetail(id: string, view: ViewSpec, index: number) {
+    return invoke<RowDetail>('row_detail', {id, view, index})
+}
+
 export const EXPORT_EXTENSIONS = ['parquet', 'csv', 'tsv', 'json']
 
 /** Writes the view's rows and visible columns to `path`; the format follows the file extension. */

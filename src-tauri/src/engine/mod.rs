@@ -9,6 +9,7 @@ pub mod duckdb_engine;
 pub mod error;
 pub mod export;
 pub mod fetch;
+pub mod inspect;
 pub mod metadata;
 pub mod query;
 pub mod stats;
