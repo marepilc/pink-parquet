@@ -3,6 +3,7 @@
   import { message } from '@tauri-apps/plugin-dialog'
   import {
     columnHistogram,
+    columnValues,
     copyRelationTsv,
     errorMessage,
     fetchRows,
@@ -10,6 +11,7 @@
     relationStats,
     type ColumnInfo,
     type Row,
+    type ValueCount,
   } from '$lib/engine'
   import { tooltipStore } from '$lib/stores/tooltipStore.svelte'
   import { onMount, tick, untrack } from 'svelte'
@@ -19,12 +21,13 @@
   import ColumnsPanel from '$lib/components/ColumnsPanel.svelte'
   import { dtypeIcon } from '$lib/dtypeIcon'
   import FilterPopover from '$lib/components/FilterPopover.svelte'
-  import { displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
+  import { addValueFilter, displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
   import { nextRow, revealDelta } from '$lib/selection'
 
   let tableContainer: HTMLDivElement | undefined = $state()
   let containerWidth = $state(0)
   const BATCH_SIZE = 100
+  const TOP_VALUES = 10
   const MIN_COL_WIDTH = 100
   const MAX_COL_WIDTH_PERCENT = 0.8 // Max 80% of window width
 
@@ -81,12 +84,14 @@
       min: number
       max: number
     } | null
+    topValues: ValueCount[] | null
     loading: boolean
     isOpen: boolean
   }>({
     columnIndex: null,
     stats: null,
     histogram: null,
+    topValues: null,
     loading: false,
     isOpen: false,
   })
@@ -594,6 +599,7 @@
       columnIndex: colIndex,
       stats: null,
       histogram: null,
+      topValues: null,
       loading: true,
       isOpen: true,
     }
@@ -628,6 +634,8 @@
 
       statsPopoverElement.style.left = `${left}px`
       statsPopoverElement.style.top = `${top}px`
+      // Filled in after this; the content scrolls when it outgrows the window.
+      statsPopoverElement.style.maxHeight = `${viewportHeight - top - 16}px`
     }
 
     // Fetch statistics for this column
@@ -637,7 +645,17 @@
       const columnName = columns[colIndex]?.name
       if (!columnName) return
 
-      const allStats = await relationStats(relationId, dataStore.viewSpec())
+      const isCurrent = () => statsPopover.isOpen && statsPopover.columnIndex === colIndex
+      const spec = dataStore.viewSpec()
+      const [allStats, topValues] = await Promise.all([
+        relationStats(relationId, spec),
+        columnValues(relationId, columnName, spec, undefined, TOP_VALUES).catch((valuesError) => {
+          console.error('Error fetching top values:', errorMessage(valuesError))
+          return null
+        }),
+      ])
+      if (!isCurrent()) return
+      statsPopover.topValues = topValues
       if (allStats[columnName]) {
         statsPopover.stats = allStats[columnName]
       }
@@ -645,9 +663,12 @@
       // Fetch histogram for numeric columns
       if (isNumericColumn(colIndex)) {
         try {
-          statsPopover.histogram = await columnHistogram(relationId, columnName, 20, dataStore.viewSpec())
+          const histogram = await columnHistogram(relationId, columnName, 20, spec)
+          if (!isCurrent()) return
+          statsPopover.histogram = histogram
         } catch (histError) {
           console.error('Error fetching histogram:', errorMessage(histError))
+          if (!isCurrent()) return
           statsPopover.histogram = null
         }
       }
@@ -655,8 +676,16 @@
       statsPopover.loading = false
     } catch (error) {
       console.error('Error fetching statistics:', error)
-      statsPopover.loading = false
+      if (statsPopover.columnIndex === colIndex) statsPopover.loading = false
     }
+  }
+
+  function filterOnValue(column: string, value: string | null) {
+    const session = dataStore.activeSession
+    closeStatsPopover()
+    if (!session) return
+    const next = addValueFilter(session.view, column, value)
+    if (next !== session.view) dataStore.setView(session.id, next)
   }
 
   function closeStatsPopover() {
@@ -667,6 +696,7 @@
       columnIndex: null,
       stats: null,
       histogram: null,
+      topValues: null,
       loading: false,
       isOpen: false,
     }
@@ -1304,6 +1334,37 @@
       {:else}
         <div class="stats-empty">No statistics available</div>
       {/if}
+
+      {#if !statsPopover.loading && col && statsPopover.topValues && statsPopover.topValues.length > 0}
+        {@const tops = statsPopover.topValues}
+        {@const largest = Math.max(...tops.map((t) => t.count))}
+        <!-- The list ignores the column's own filter, so its counts have no share of the view. -->
+        {@const ownFilter = view.filters.some((f) => f.column === col.name)}
+        {@const viewRows = dataStore.totalRows}
+        {@const other = viewRows - tops.reduce((sum, t) => sum + t.count, 0)}
+        <div class="top-values">
+          <div class="top-title">Top values</div>
+          {#if tops.every((t) => t.count === 1)}
+            <div class="top-note">All values are unique</div>
+          {:else}
+            {#each tops as top, i (i)}
+              <button class="top-value" title={top.value ?? 'NULL'} onclick={() => filterOnValue(col.name, top.value)}>
+                <span class="top-bar" style={`width:${(top.count / largest) * 100}%`}></span>
+                <span class="top-label" class:null-cell={top.value === null}>{top.value ?? 'NULL'}</span>
+                <span class="top-count">
+                  {top.count.toLocaleString()}{#if !ownFilter && viewRows > 0}
+                    {' '}({((top.count / viewRows) * 100).toFixed(1)}%){/if}
+                </span>
+              </button>
+            {/each}
+            {#if ownFilter}
+              <div class="top-note">Not narrowed by this column's filter</div>
+            {:else if other > 0}
+              <div class="top-note">Other: {other.toLocaleString()}</div>
+            {/if}
+          {/if}
+        </div>
+      {/if}
     {/if}
   </div>
 </div>
@@ -1838,6 +1899,7 @@
       0 4px 6px -2px rgba(0, 0, 0, 0.2);
     min-width: 320px;
     max-width: 400px;
+    overflow-y: auto;
     padding: 0;
     margin: 0;
     inset: unset;
@@ -1944,6 +2006,73 @@
     text-align: center;
     color: var(--ink-3);
     font-size: 0.875rem;
+  }
+
+  /* Top values */
+  .top-values {
+    padding: 0.5rem 1rem 1rem;
+    border-top: 1px solid var(--surface-5);
+  }
+
+  .top-title {
+    padding-bottom: 0.35rem;
+    font-size: 0.875rem;
+    color: var(--ink-4);
+  }
+
+  .top-note {
+    padding-top: 0.35rem;
+    font-size: 0.8rem;
+    color: var(--ink-3);
+  }
+
+  .top-value {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    padding: 0.15rem 0.35rem;
+    border: none;
+    border-radius: 0.2rem;
+    background: none;
+    color: var(--ink-5);
+    font-family: var(--font-mono), monospace;
+    font-size: 0.8rem;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--surface-4);
+    }
+
+    /* Above the bar */
+    .top-label,
+    .top-count {
+      position: relative;
+    }
+  }
+
+  .top-bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 0.2rem;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+
+  .top-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .top-count {
+    flex-shrink: 0;
+    color: var(--ink-3);
   }
 
   /* Histogram */

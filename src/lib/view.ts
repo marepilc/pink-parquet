@@ -33,6 +33,21 @@ export function buildViewSpec(columns: ColumnInfo[], sort: SortKey[], state: Vie
     }
 }
 
+/**
+ * Adds a value to the column's `in` filter; any other filter on the column is
+ * replaced. Returns `state` itself when the value is already there.
+ */
+export function addValueFilter(state: ViewState, column: string, value: string | null): ViewState {
+    const existing = state.filters.find((f) => f.column === column)
+    if (existing?.op === 'in' && existing.values.includes(value)) return state
+    const values = existing?.op === 'in' ? [...existing.values, value] : [value]
+    const next: Filter = {column, op: 'in', values}
+    return {
+        ...state,
+        filters: existing ? state.filters.map((f) => (f === existing ? next : f)) : [...state.filters, next],
+    }
+}
+
 const RANGE_KINDS: ColumnInfo['kind'][] = ['integer', 'float', 'decimal', 'temporal']
 
 /** Whether a column takes a from/to range filter. */

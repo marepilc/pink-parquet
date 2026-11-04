@@ -1,6 +1,7 @@
 import {describe, expect, it} from 'vitest'
 import type {ColumnInfo, Filter} from '$lib/engine'
 import {
+    addValueFilter,
     buildViewSpec,
     chipLabel,
     displayColumns,
@@ -189,5 +190,45 @@ describe('narrowedSummary', () => {
         expect(narrowedSummary(12340, 1000000, 8, 8)).toBe('12,340 of 1,000,000 rows')
         expect(narrowedSummary(10, 10, 5, 8)).toBe('5 of 8 columns')
         expect(narrowedSummary(10, 10, 8, 8)).toBeNull()
+    })
+})
+
+describe('addValueFilter', () => {
+    it('starts an in filter', () => {
+        const next = addValueFilter(emptyViewState(), 'customer', 'a')
+        expect(next.filters).toEqual([{column: 'customer', op: 'in', values: ['a']}])
+    })
+
+    it('adds to an existing in filter', () => {
+        const start = state({filters: [{column: 'customer', op: 'in', values: ['a']}]})
+        expect(addValueFilter(start, 'customer', 'b').filters).toEqual([
+            {column: 'customer', op: 'in', values: ['a', 'b']},
+        ])
+    })
+
+    it('leaves a value that is already there', () => {
+        const start = state({filters: [{column: 'customer', op: 'in', values: ['a', null]}]})
+        expect(addValueFilter(start, 'customer', 'a')).toBe(start)
+        expect(addValueFilter(start, 'customer', null)).toBe(start)
+    })
+
+    it('replaces another kind of filter on the column', () => {
+        const start = state({filters: [{column: 'price', op: 'between', min: '1', max: '2'}]})
+        expect(addValueFilter(start, 'price', '5').filters).toEqual([{column: 'price', op: 'in', values: ['5']}])
+    })
+
+    it('takes a NULL value', () => {
+        expect(addValueFilter(emptyViewState(), 'customer', null).filters).toEqual([
+            {column: 'customer', op: 'in', values: [null]},
+        ])
+    })
+
+    it('keeps the other filters and their order', () => {
+        const other: Filter = {column: 'id', op: 'not_null'}
+        const start = state({filters: [{column: 'customer', op: 'is_null'}, other]})
+        expect(addValueFilter(start, 'customer', 'a').filters).toEqual([
+            {column: 'customer', op: 'in', values: ['a']},
+            other,
+        ])
     })
 })
