@@ -12,13 +12,14 @@
     type Row,
   } from '$lib/engine'
   import { tooltipStore } from '$lib/stores/tooltipStore.svelte'
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import QueryGuide from '$lib/components/query/QueryGuide.svelte'
   import TableToolbar from '$lib/components/TableToolbar.svelte'
   import ColumnsPanel from '$lib/components/ColumnsPanel.svelte'
   import { dtypeIcon } from '$lib/dtypeIcon'
   import FilterPopover from '$lib/components/FilterPopover.svelte'
   import { displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
+  import { nextRow, revealDelta } from '$lib/selection'
 
   let tableContainer: HTMLDivElement | undefined = $state()
   let containerWidth = $state(0)
@@ -41,6 +42,7 @@
   const loadedRows = $derived(dataStore.loadedRows)
   const hasMoreRows = $derived(loadedRows < totalRows)
   const isLoadingMore = $derived(dataStore.loadingMore)
+  const selectedRow = $derived(dataStore.selectedRow)
 
   // Column sizing & resizing (persisted in dataStore)
   let resizingColumn = $state<string | null>(null)
@@ -336,9 +338,18 @@
     }
   }
 
-  async function loadMoreRows() {
+  // The page being read, so a selection move can wait for it.
+  let moreRowsRead: Promise<void> = Promise.resolve()
+
+  function loadMoreRows(): Promise<void> {
+    if (isLoadingMore || !hasMoreRows) return moreRowsRead
+    moreRowsRead = readMoreRows()
+    return moreRowsRead
+  }
+
+  async function readMoreRows() {
     const session = dataStore.activeSession
-    if (isLoadingMore || !hasMoreRows || !session) return
+    if (!session) return
 
     const relationId = dataStore.displayRelationId(session)
     if (!relationId) return
@@ -357,6 +368,67 @@
       console.error('Error loading more rows:', error)
       dataStore.setLoadingMore(false, session.id, isQuery)
     }
+  }
+
+  function selectRow(index: number) {
+    const session = dataStore.activeSession
+    // While a new page loads, positions still point at the old rows.
+    if (session && !dataStore.loading) dataStore.selectRow(session.id, index)
+  }
+
+  function openRowInInspector(index: number) {
+    selectRow(index)
+    dataStore.toggleInspector(true)
+  }
+
+  function revealRow(index: number) {
+    const body = tableContainer?.querySelector('tbody') as HTMLTableSectionElement | null
+    const header = tableContainer?.querySelector('thead')
+    const row = body?.rows[index]
+    if (!tableContainer || !row || !header) return
+    const viewTop = tableContainer.getBoundingClientRect().top + tableContainer.clientTop
+    const { top, bottom } = row.getBoundingClientRect()
+    tableContainer.scrollTop += revealDelta(
+      top - viewTop,
+      bottom - viewTop,
+      header.offsetHeight,
+      tableContainer.clientHeight
+    )
+  }
+
+  // Arrow keys wait for the next page, so one move at a time.
+  let movingSelection = false
+
+  async function moveSelection(delta: number) {
+    const session = dataStore.activeSession
+    if (!session || dataStore.loading || movingSelection) return
+    const from = session.selectedRow
+    const target = nextRow(from, delta, totalRows)
+    if (target === null || target === from) {
+      if (from !== null) revealRow(from)
+      return
+    }
+    if (target >= loadedRows - 1 && hasMoreRows) {
+      movingSelection = true
+      try {
+        await loadMoreRows()
+      } finally {
+        movingSelection = false
+      }
+      // The tab or the view may have changed meanwhile.
+      if (dataStore.activeSession?.id !== session.id || session.selectedRow !== from) return
+    }
+    const index = Math.min(target, dataStore.loadedRows - 1)
+    if (index < 0) return
+    dataStore.selectRow(session.id, index)
+    await tick()
+    revealRow(index)
+  }
+
+  function handleTableKeydown(event: KeyboardEvent) {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    moveSelection(event.key === 'ArrowDown' ? 1 : -1)
   }
 
   function handleCellContextMenu(
@@ -774,8 +846,10 @@
       bind:this={tableContainer}
       bind:clientWidth={containerWidth}
       class="table-scroll-container"
-      tabindex="-1"
+      role="grid"
+      tabindex="0"
       onscroll={handleScroll}
+      onkeydown={handleTableKeydown}
     >
       <table
         class="data-table"
@@ -926,7 +1000,14 @@
         <tbody>
           {#if rows.length > 0}
             {#each rows as row, index (index)}
-              <tr class="data-row">
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <tr
+                class="data-row"
+                class:selected={index === selectedRow}
+                aria-selected={index === selectedRow}
+                onclick={() => selectRow(index)}
+                ondblclick={() => openRowInInspector(index)}
+              >
                 {#each row as cell, colIndex}
                   <!-- svelte-ignore a11y_no_static_element_interactions -->
                   <td
@@ -1575,6 +1656,15 @@
     background-color: var(--surface-3);
   }
 
+  .data-row.selected,
+  .data-row.selected:hover {
+    background-color: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .data-row.selected .data-cell:first-child {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
   /* Pinned columns stay at the left while scrolling sideways. */
   .header-cell.pinned {
     position: sticky;
@@ -1597,8 +1687,19 @@
     background-color: var(--surface-3);
   }
 
+  .data-row.selected .data-cell.pinned,
+  .data-row.selected:hover .data-cell.pinned {
+    background-color: color-mix(in oklch, var(--accent) 18%, var(--bg));
+  }
+
   .last-pinned {
     box-shadow: 4px 0 6px -2px rgba(0, 0, 0, 0.25);
+  }
+
+  .data-row.selected .data-cell.last-pinned:first-child {
+    box-shadow:
+      inset 3px 0 0 var(--accent),
+      4px 0 6px -2px rgba(0, 0, 0, 0.25);
   }
 
   .data-cell {

@@ -32,6 +32,8 @@ export type SortState = SortKey
 
 const FIRST_PAGE = 100
 
+export type InspectorTab = 'row' | 'schema' | 'row_groups'
+
 export interface FileSession {
     id: string
     path: string | null
@@ -51,6 +53,9 @@ export interface FileSession {
     columnWidths: Record<string, number>
     sortStates: SortState[]
     view: ViewState
+    /** Position in the view of the row the inspector shows. */
+    selectedRow: number | null
+    inspectorTab: InspectorTab
     tableLayout: 'auto' | 'fixed'
     lastMeasuredColumnsJson: string | null
     dataTag: number // Used to trigger updates without deep proxying rawData/queryData
@@ -72,6 +77,8 @@ let checkingUpdates = $state<boolean>(false)
 let updateCheckError = $state<string | null>(null)
 let updateSeen = $state<boolean>(false)
 let sqlEditorHeight = $state<number>(0)
+let inspectorOpen = $state(false)
+let inspectorWidth = $state(380)
 const queryListeners = new Set<() => void>()
 const viewListeners = new Set<(sessionId: string) => void>()
 
@@ -199,6 +206,7 @@ export const dataStore = {
         const session = this.activeSession
         if (session) {
             session.sortStates = value
+            session.selectedRow = null
         }
     },
     get tableLayout() {
@@ -240,7 +248,28 @@ export const dataStore = {
         const session = sessions.find((s) => s.id === sessionId)
         if (!session) return
         session.view = state
+        session.selectedRow = null
         viewListeners.forEach((cb) => cb(sessionId))
+    },
+    get selectedRow() {
+        return this.activeSession?.selectedRow ?? null
+    },
+    /** Selects a row of the tab's view; positions are only valid for the rows shown. */
+    selectRow(sessionId: string, index: number | null) {
+        const session = sessions.find((s) => s.id === sessionId)
+        if (session) session.selectedRow = index
+    },
+    get inspectorOpen() {
+        return inspectorOpen
+    },
+    toggleInspector(open?: boolean) {
+        inspectorOpen = open ?? !inspectorOpen
+    },
+    get inspectorWidth() {
+        return inspectorWidth
+    },
+    set inspectorWidth(value: number) {
+        inspectorWidth = value
     },
     /** Checker that stays true until a newer read of the tab starts. */
     watchRead(sessionId: string): () => boolean {
@@ -260,6 +289,8 @@ export const dataStore = {
         view: ViewState,
     ): Promise<TableData | null> {
         readGenerations.set(sessionId, (readGenerations.get(sessionId) ?? 0) + 1)
+        // The new page may hold other rows at the same positions.
+        this.selectRow(sessionId, null)
         const isCurrent = this.watchRead(sessionId)
         let page: TableData
         try {
@@ -427,6 +458,8 @@ export const dataStore = {
             columnWidths: {},
             sortStates: [],
             view: emptyViewState(),
+            selectedRow: null,
+            inspectorTab: 'row',
             tableLayout: 'auto',
             lastMeasuredColumnsJson: null,
             dataTag: 0,
@@ -470,6 +503,8 @@ export const dataStore = {
             columnWidths: {},
             sortStates: [],
             view: emptyViewState(),
+            selectedRow: null,
+            inspectorTab: 'row',
             tableLayout: 'auto',
             lastMeasuredColumnsJson: null,
             dataTag: 0,
@@ -523,6 +558,7 @@ export const dataStore = {
             existingSession.lastSuccessfulQuery = query
             existingSession.isQueryResult = true
             existingSession.error = null
+            existingSession.selectedRow = null
             existingSession.dataTag++
             activeSessionId = id
             // Do not hide the SQL editor if it's already an editor
@@ -552,6 +588,8 @@ export const dataStore = {
             columnWidths: {},
             sortStates: [],
             view: emptyViewState(),
+            selectedRow: null,
+            inspectorTab: 'row',
             tableLayout: 'auto',
             lastMeasuredColumnsJson: null,
             dataTag: 0,
@@ -608,6 +646,8 @@ export const dataStore = {
         const effectiveIsSql = this.usesSqlStorage(session, isSqlResult)
 
         if (session) {
+            // A click while the page loaded pointed at the old rows.
+            session.selectedRow = null
             if (effectiveIsSql) {
                 session.queryData = newData
                 session.loadingQuery = false
