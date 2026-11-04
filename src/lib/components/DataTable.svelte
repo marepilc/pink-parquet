@@ -15,6 +15,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import QueryGuide from '$lib/components/query/QueryGuide.svelte'
   import TableToolbar from '$lib/components/TableToolbar.svelte'
+  import InspectorPanel from '$lib/components/inspector/InspectorPanel.svelte'
   import ColumnsPanel from '$lib/components/ColumnsPanel.svelte'
   import { dtypeIcon } from '$lib/dtypeIcon'
   import FilterPopover from '$lib/components/FilterPopover.svelte'
@@ -689,6 +690,13 @@
     }
   }
 
+  // Closing the inspector drops focus; give it back so arrow keys keep working.
+  $effect(() => {
+    if (!dataStore.inspectorOpen && document.activeElement === document.body) {
+      tableContainer?.focus({ preventScroll: true })
+    }
+  })
+
   onMount(() => {
     const offView = dataStore.onViewChange((sessionId) => {
       if (sessionId !== dataStore.activeSessionId) return
@@ -841,242 +849,247 @@
     <QueryGuide />
   {:else}
     <TableToolbar onEditFilter={openFilter} onOpenColumns={openColumns} />
-    <!-- Table container with scroll -->
-    <div
-      bind:this={tableContainer}
-      bind:clientWidth={containerWidth}
-      class="table-scroll-container"
-      role="grid"
-      tabindex="0"
-      onscroll={handleScroll}
-      onkeydown={handleTableKeydown}
-    >
-      <table
-        class="data-table"
-        class:layout-fixed={tableLayout === 'fixed'}
-        class:layout-auto={tableLayout === 'auto'}
+    <div class="table-body">
+      <!-- Table container with scroll -->
+      <div
+        bind:this={tableContainer}
+        bind:clientWidth={containerWidth}
+        class="table-scroll-container"
+        role="grid"
+        tabindex="0"
+        onscroll={handleScroll}
+        onkeydown={handleTableKeydown}
       >
-        <colgroup>
-          {#each columns as column (column.name)}
-            {#if columnWidths[column.name]}
-              <col style="width: {columnWidths[column.name]}px;" />
-            {:else}
-              <col />
-            {/if}
-          {/each}
-        </colgroup>
-        <thead class="table-header">
-          <tr class="header-row">
-            {#each columns as column, i}
-              <th
-                bind:this={headerCells[i]}
-                class="header-cell"
-                class:pinned={i < pinnedCount}
-                class:last-pinned={i === pinnedCount - 1}
-                style={`min-width:${MIN_COL_WIDTH}px;${pinStyle(i)}`}
-                onclick={(e) => handleHeaderClick(e, i)}
-                oncontextmenu={(e) => handleHeaderContextMenu(e, i)}
-              >
-                <!-- Reference-style layout: inline flex with content and control rail.
-                   Content stack has ellipsis on both name and dtype text. No borders. -->
-                <div class="header-layout">
-                  <!-- Content stack (flex-1) -->
-                  <div class="header-content">
-                    <div class="column-name">
-                      <!-- svelte-ignore a11y_no_static_element_interactions -->
-                      <span
-                        class="column-name-text"
-                        onmouseenter={(e) => tooltipStore.show(e.currentTarget, column.name, e.clientX, e.clientY)}
-                        onmousemove={(e) => {
-                          if (tooltipStore.visible) {
-                            tooltipStore.hide()
-                          } else {
-                            tooltipStore.show(e.currentTarget, column.name, e.clientX, e.clientY)
-                          }
-                        }}
-                        onmouseleave={() => tooltipStore.hide()}
-                        >{column.name}</span
-                      >
-                    </div>
-                    {#key column.dtype}
-                      {@const IconComponent = dtypeIcon(column)}
-                      <div class="column-dtype">
-                        <span class="dtype-icon primary-color">
-                          <IconComponent size={18} className="dtype-icon-svg" />
-                        </span>
+        <table
+          class="data-table"
+          class:layout-fixed={tableLayout === 'fixed'}
+          class:layout-auto={tableLayout === 'auto'}
+        >
+          <colgroup>
+            {#each columns as column (column.name)}
+              {#if columnWidths[column.name]}
+                <col style="width: {columnWidths[column.name]}px;" />
+              {:else}
+                <col />
+              {/if}
+            {/each}
+          </colgroup>
+          <thead class="table-header">
+            <tr class="header-row">
+              {#each columns as column, i}
+                <th
+                  bind:this={headerCells[i]}
+                  class="header-cell"
+                  class:pinned={i < pinnedCount}
+                  class:last-pinned={i === pinnedCount - 1}
+                  style={`min-width:${MIN_COL_WIDTH}px;${pinStyle(i)}`}
+                  onclick={(e) => handleHeaderClick(e, i)}
+                  oncontextmenu={(e) => handleHeaderContextMenu(e, i)}
+                >
+                  <!-- Reference-style layout: inline flex with content and control rail.
+                     Content stack has ellipsis on both name and dtype text. No borders. -->
+                  <div class="header-layout">
+                    <!-- Content stack (flex-1) -->
+                    <div class="header-content">
+                      <div class="column-name">
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
                         <span
-                          class="dtype-text"
-                          onmouseenter={(e) => tooltipStore.show(e.currentTarget, column.dtype, e.clientX, e.clientY)}
+                          class="column-name-text"
+                          onmouseenter={(e) => tooltipStore.show(e.currentTarget, column.name, e.clientX, e.clientY)}
                           onmousemove={(e) => {
                             if (tooltipStore.visible) {
                               tooltipStore.hide()
                             } else {
-                              tooltipStore.show(e.currentTarget, column.dtype, e.clientX, e.clientY)
+                              tooltipStore.show(e.currentTarget, column.name, e.clientX, e.clientY)
                             }
                           }}
                           onmouseleave={() => tooltipStore.hide()}
-                          >{column.dtype}</span
+                          >{column.name}</span
                         >
+                      </div>
+                      {#key column.dtype}
+                        {@const IconComponent = dtypeIcon(column)}
+                        <div class="column-dtype">
+                          <span class="dtype-icon primary-color">
+                            <IconComponent size={18} className="dtype-icon-svg" />
+                          </span>
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <span
+                            class="dtype-text"
+                            onmouseenter={(e) => tooltipStore.show(e.currentTarget, column.dtype, e.clientX, e.clientY)}
+                            onmousemove={(e) => {
+                              if (tooltipStore.visible) {
+                                tooltipStore.hide()
+                              } else {
+                                tooltipStore.show(e.currentTarget, column.dtype, e.clientX, e.clientY)
+                              }
+                            }}
+                            onmouseleave={() => tooltipStore.hide()}
+                            >{column.dtype}</span
+                          >
+                          <button
+                            type="button"
+                            class="filter-button"
+                            class:filter-active={hasFilter(column.name)}
+                            title="Filter"
+                            aria-label={`Filter ${column.name}`}
+                            tabindex="-1"
+                            onclick={(e) => {
+                              e.stopPropagation()
+                              openFilter(column.name, e.currentTarget)
+                            }}
+                          >
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true">
+                              <path d="M3 4h18l-7 8.5V19l-4 2v-8.5z" />
+                            </svg>
+                          </button>
+                        </div>
+                      {/key}
+                    </div>
+
+                    <!-- Control rail (fixed width), vertically distributed, right-aligned -->
+                    {#if !dataStore.isQueryMode}
+                      <div class="control-rail">
                         <button
-                          type="button"
-                          class="filter-button"
-                          class:filter-active={hasFilter(column.name)}
-                          title="Filter"
-                          aria-label={`Filter ${column.name}`}
+                          class="sort-button ascending"
+                          class:sort-active={getSortDirection(column.name) ===
+                            true}
+                          class:sort-inactive={getSortDirection(column.name) !==
+                            true}
+                          title="Sort ascending"
+                          onclick={() =>
+                            !dataStore.isQueryMode &&
+                            handleSortClick(column.name, true)}
+                          disabled={dataStore.isQueryMode}
                           tabindex="-1"
-                          onclick={(e) => {
-                            e.stopPropagation()
-                            openFilter(column.name, e.currentTarget)
-                          }}
                         >
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M3 4h18l-7 8.5V19l-4 2v-8.5z" />
-                          </svg>
+                        </button>
+                        {#if getSortOrder(column.name) !== null}
+                          <span class="sort-order-visible"
+                            >{getSortOrder(column.name)}</span
+                          >
+                        {:else}
+                          <span class="sort-order-hidden" aria-hidden="true"
+                            >0</span
+                          >
+                        {/if}
+                        <button
+                          class="sort-button descending"
+                          class:sort-active={getSortDirection(column.name) ===
+                            false}
+                          class:sort-inactive={getSortDirection(column.name) !==
+                            false}
+                          title="Sort descending"
+                          onclick={() =>
+                            !dataStore.isQueryMode &&
+                            handleSortClick(column.name, false)}
+                          disabled={dataStore.isQueryMode}
+                          tabindex="-1"
+                        >
                         </button>
                       </div>
-                    {/key}
+                    {/if}
                   </div>
 
-                  <!-- Control rail (fixed width), vertically distributed, right-aligned -->
-                  {#if !dataStore.isQueryMode}
-                    <div class="control-rail">
-                      <button
-                        class="sort-button ascending"
-                        class:sort-active={getSortDirection(column.name) ===
-                          true}
-                        class:sort-inactive={getSortDirection(column.name) !==
-                          true}
-                        title="Sort ascending"
-                        onclick={() =>
-                          !dataStore.isQueryMode &&
-                          handleSortClick(column.name, true)}
-                        disabled={dataStore.isQueryMode}
-                        tabindex="-1"
-                      >
-                      </button>
-                      {#if getSortOrder(column.name) !== null}
-                        <span class="sort-order-visible"
-                          >{getSortOrder(column.name)}</span
-                        >
-                      {:else}
-                        <span class="sort-order-hidden" aria-hidden="true"
-                          >0</span
-                        >
-                      {/if}
-                      <button
-                        class="sort-button descending"
-                        class:sort-active={getSortDirection(column.name) ===
-                          false}
-                        class:sort-inactive={getSortDirection(column.name) !==
-                          false}
-                        title="Sort descending"
-                        onclick={() =>
-                          !dataStore.isQueryMode &&
-                          handleSortClick(column.name, false)}
-                        disabled={dataStore.isQueryMode}
-                        tabindex="-1"
-                      >
-                      </button>
-                    </div>
-                  {/if}
-                </div>
-
-                <!-- Resize handle at the far right -->
-                <button
-                  type="button"
-                  aria-label="Resize column"
-                  title="Resize column"
-                  class="resize-handle"
-                  onmousedown={(e) => startResize(e, column.name)}
-                  tabindex="-1"
+                  <!-- Resize handle at the far right -->
+                  <button
+                    type="button"
+                    aria-label="Resize column"
+                    title="Resize column"
+                    class="resize-handle"
+                    onmousedown={(e) => startResize(e, column.name)}
+                    tabindex="-1"
+                  >
+                    <span class="resize-handle-line"></span>
+                  </button>
+                </th>
+              {/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#if rows.length > 0}
+              {#each rows as row, index (index)}
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <tr
+                  class="data-row"
+                  class:selected={index === selectedRow}
+                  aria-selected={index === selectedRow}
+                  onclick={() => selectRow(index)}
+                  ondblclick={() => openRowInInspector(index)}
                 >
-                  <span class="resize-handle-line"></span>
-                </button>
-              </th>
-            {/each}
-          </tr>
-        </thead>
-        <tbody>
-          {#if rows.length > 0}
-            {#each rows as row, index (index)}
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
-              <tr
-                class="data-row"
-                class:selected={index === selectedRow}
-                aria-selected={index === selectedRow}
-                onclick={() => selectRow(index)}
-                ondblclick={() => openRowInInspector(index)}
-              >
-                {#each row as cell, colIndex}
-                  <!-- svelte-ignore a11y_no_static_element_interactions -->
-                  <td
-                    class="data-cell"
-                    class:pinned={colIndex < pinnedCount}
-                    class:last-pinned={colIndex === pinnedCount - 1}
-                    style={`min-width:${MIN_COL_WIDTH}px;${pinStyle(colIndex)}`}
-                    onmouseenter={(e) => tooltipStore.show(e.currentTarget, cell ?? 'NULL', e.clientX, e.clientY)}
-                    onmousemove={(e) => {
-                      if (tooltipStore.visible) {
-                        tooltipStore.hide()
-                      } else {
-                        tooltipStore.show(e.currentTarget, cell ?? 'NULL', e.clientX, e.clientY)
-                      }
-                    }}
-                    onmouseleave={() => tooltipStore.hide()}
-                    oncontextmenu={(e) =>
-                      handleCellContextMenu(e, index, colIndex)}
-                  >
-                    {#if cell === null}
-                      <span class="null-cell">NULL</span>
-                    {:else if highlight}
-                      {#each splitMatches(cell, highlight) as part}{#if part.match}<mark
-                            class="search-match">{part.text}</mark
-                          >{:else}{part.text}{/if}{/each}
-                    {:else}
-                      {cell}
-                    {/if}
-                  </td>
-                {/each}
-              </tr>
-            {/each}
-          {:else if !dataStore.loading && dataStore.hasData}
-            <tr>
-              <td colspan={columns.length || 1} class="empty-state">
-                <!-- Kept in view however wide the table is -->
-                <div class="empty-state-content" style={`width:${containerWidth}px`}>
-                  <span class="empty-state-title"
-                    >{filtered
-                      ? 'No rows match'
-                      : dataStore.isSqlTabActive
-                        ? 'No SQL results'
-                        : 'No data'}</span
-                  >
-                  {#if filtered}
-                    <span class="empty-state-hint">Change or clear the filters and search</span>
-                  {:else if dataStore.isSqlTabActive && !dataStore.currentQuery}
-                    <span class="empty-state-hint"
-                      >Enter a query and press Run</span
+                  {#each row as cell, colIndex}
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    <td
+                      class="data-cell"
+                      class:pinned={colIndex < pinnedCount}
+                      class:last-pinned={colIndex === pinnedCount - 1}
+                      style={`min-width:${MIN_COL_WIDTH}px;${pinStyle(colIndex)}`}
+                      onmouseenter={(e) => tooltipStore.show(e.currentTarget, cell ?? 'NULL', e.clientX, e.clientY)}
+                      onmousemove={(e) => {
+                        if (tooltipStore.visible) {
+                          tooltipStore.hide()
+                        } else {
+                          tooltipStore.show(e.currentTarget, cell ?? 'NULL', e.clientX, e.clientY)
+                        }
+                      }}
+                      onmouseleave={() => tooltipStore.hide()}
+                      oncontextmenu={(e) =>
+                        handleCellContextMenu(e, index, colIndex)}
                     >
-                  {/if}
-                </div>
-              </td>
-            </tr>
-          {/if}
+                      {#if cell === null}
+                        <span class="null-cell">NULL</span>
+                      {:else if highlight}
+                        {#each splitMatches(cell, highlight) as part}{#if part.match}<mark
+                              class="search-match">{part.text}</mark
+                            >{:else}{part.text}{/if}{/each}
+                      {:else}
+                        {cell}
+                      {/if}
+                    </td>
+                  {/each}
+                </tr>
+              {/each}
+            {:else if !dataStore.loading && dataStore.hasData}
+              <tr>
+                <td colspan={columns.length || 1} class="empty-state">
+                  <!-- Kept in view however wide the table is -->
+                  <div class="empty-state-content" style={`width:${containerWidth}px`}>
+                    <span class="empty-state-title"
+                      >{filtered
+                        ? 'No rows match'
+                        : dataStore.isSqlTabActive
+                          ? 'No SQL results'
+                          : 'No data'}</span
+                    >
+                    {#if filtered}
+                      <span class="empty-state-hint">Change or clear the filters and search</span>
+                    {:else if dataStore.isSqlTabActive && !dataStore.currentQuery}
+                      <span class="empty-state-hint"
+                        >Enter a query and press Run</span
+                      >
+                    {/if}
+                  </div>
+                </td>
+              </tr>
+            {/if}
 
-          <!-- Loading indicator -->
-          {#if isLoadingMore}
-            <tr>
-              <td colspan={columns.length} class="loading-cell">
-                <div class="loading-content">
-                  <div class="loading-spinner"></div>
-                  <span>Loading more rows...</span>
-                </div>
-              </td>
-            </tr>
-          {/if}
-        </tbody>
-      </table>
+            <!-- Loading indicator -->
+            {#if isLoadingMore}
+              <tr>
+                <td colspan={columns.length} class="loading-cell">
+                  <div class="loading-content">
+                    <div class="loading-spinner"></div>
+                    <span>Loading more rows...</span>
+                  </div>
+                </td>
+              </tr>
+            {/if}
+          </tbody>
+        </table>
+      </div>
+      {#if dataStore.inspectorOpen}
+        <InspectorPanel />
+      {/if}
     </div>
   {/if}
 
@@ -1394,9 +1407,17 @@
     transform: scale(0.95);
   }
 
+  /* The table and, beside it, the inspector */
+  .table-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+
   /* Table scroll container */
   .table-scroll-container {
     flex: 1;
+    min-width: 0;
     overflow: auto;
   }
 

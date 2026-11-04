@@ -146,6 +146,14 @@
   </div>
 
   <button
+    class="columns-button"
+    class:active={dataStore.inspectorOpen}
+    aria-pressed={dataStore.inspectorOpen}
+    onclick={() => dataStore.toggleInspector()}
+  >
+    Inspector
+  </button>
+  <button
     bind:this={columnsButton}
     class="columns-button"
     onclick={() => columnsButton && onOpenColumns(columnsButton)}
@@ -269,6 +277,12 @@
 
     &:hover {
       background: var(--hover);
+    }
+
+    &.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-soft-border);
+      color: var(--accent-soft-fg);
     }
   }
 </style>

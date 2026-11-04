@@ -55,6 +55,13 @@ describe('rowTree', () => {
         expect(rowTree([field('c', {kind})])[0].kind).toBe(expected)
     })
 
+    it('keeps the column kind at top level only', () => {
+        const [plain, st] = rowTree([field('i'), nested('st', '{"a":1}')])
+        expect(plain.columnKind).toBe('integer')
+        expect(st.columnKind).toBe('nested')
+        expect(st.children[0].columnKind).toBeNull()
+    })
+
     it('marks NULL columns', () => {
         const [plain, branch] = rowTree([
             field('i', {text: null}),

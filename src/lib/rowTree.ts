@@ -13,6 +13,8 @@ export interface TreeNode {
     /** The DuckDB type at top level, the JSON type below. */
     type: string
     kind: JsonValue['type']
+    /** The column's kind at top level, for its icon; null below. */
+    columnKind: ColumnKind | null
     /** Leaf value; null for NULL and for branches. */
     text: string | null
     summary: string | null
@@ -23,7 +25,7 @@ export interface TreeNode {
     copyText: string
 }
 
-type NodeBase = Pick<TreeNode, 'key' | 'path' | 'type' | 'hidden'>
+type NodeBase = Pick<TreeNode, 'key' | 'path' | 'type' | 'columnKind' | 'hidden'>
 
 /** The name as written in SQL: double-quoted unless it is a plain identifier. */
 export function quoteName(name: string): string {
@@ -66,7 +68,7 @@ function branchNode(
                 : `{${counted(entries.length, 'field')}}`,
         children: entries
             .slice(0, MAX_CHILDREN)
-            .map(([key, item, path]) => valueNode(item, {key, path, type: item.type, hidden: base.hidden})),
+            .map(([key, item, path]) => valueNode(item, {key, path, type: item.type, columnKind: null, hidden: base.hidden})),
         more: Math.max(0, entries.length - MAX_CHILDREN),
         copyText: stringifyJson(value),
     }
@@ -90,7 +92,7 @@ function leafKind(kind: ColumnKind): JsonValue['type'] {
 
 function fieldNode(field: FieldDetail): TreeNode {
     const path = quoteName(field.name)
-    const base = {key: field.name, path, type: field.dtype, hidden: field.hidden}
+    const base = {key: field.name, path, type: field.dtype, columnKind: field.kind, hidden: field.hidden}
     if (field.text === null) return leafNode(base, 'null', null)
     if (field.json !== null) {
         let value: JsonValue | null = null
