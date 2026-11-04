@@ -4,6 +4,7 @@
 use crate::engine::error::{EngineError, EngineResult, ErrorKind};
 use crate::engine::export::ExportFormat;
 use crate::engine::inspect::RowDetail;
+use crate::engine::parquet_details::ParquetDetails;
 use crate::engine::query::QueryTarget;
 use crate::engine::stats::{ColumnStats, HistogramData, ValueCount};
 use crate::engine::view::ViewSpec;
@@ -120,6 +121,11 @@ pub async fn row_detail(
     index: u64,
 ) -> EngineResult<RowDetail> {
     blocking(&engine, move |e| e.row_detail(&id, &view, index)).await
+}
+
+#[tauri::command]
+pub async fn parquet_details(engine: EngineState<'_>, id: String) -> EngineResult<ParquetDetails> {
+    blocking(&engine, move |e| e.parquet_details(&id)).await
 }
 
 #[tauri::command]

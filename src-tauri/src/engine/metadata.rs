@@ -26,7 +26,7 @@ fn format_time(time: std::io::Result<std::time::SystemTime>) -> Option<String> {
     })
 }
 
-fn is_parquet(path: &str) -> bool {
+pub(crate) fn is_parquet(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".parquet")
 }
 

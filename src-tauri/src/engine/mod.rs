@@ -11,6 +11,7 @@ pub mod export;
 pub mod fetch;
 pub mod inspect;
 pub mod metadata;
+pub mod parquet_details;
 pub mod query;
 pub mod stats;
 pub mod view;

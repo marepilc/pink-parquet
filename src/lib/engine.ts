@@ -174,6 +174,60 @@ export function rowDetail(id: string, view: ViewSpec, index: number) {
     return invoke<RowDetail>('row_detail', {id, view, index})
 }
 
+export interface ParquetFile {
+    created_by: string | null
+    format_version: number | null
+    num_rows: number
+    num_row_groups: number
+    size: number
+}
+
+export interface KeyValue {
+    key: string
+    /** Cut to 4,096 characters; `length` is the whole value's. */
+    value: string
+    length: number
+}
+
+export interface ParquetColumn {
+    path: string
+    physical_type: string | null
+    logical_type: string | null
+    compression: string
+    encodings: string
+    compressed_size: number
+    uncompressed_size: number
+}
+
+export interface RowGroupColumn {
+    path: string
+    min: string | null
+    max: string | null
+    null_count: number | null
+    compressed_size: number
+    compression: string | null
+}
+
+export interface RowGroup {
+    id: number
+    num_rows: number
+    compressed_size: number
+    uncompressed_size: number
+    columns: RowGroupColumn[]
+}
+
+export interface ParquetDetails {
+    file: ParquetFile
+    key_value: KeyValue[]
+    columns: ParquetColumn[]
+    row_groups: RowGroup[]
+}
+
+/** Schema, file metadata and row groups of a Parquet file relation. */
+export function parquetDetails(id: string) {
+    return invoke<ParquetDetails>('parquet_details', {id})
+}
+
 export const EXPORT_EXTENSIONS = ['parquet', 'csv', 'tsv', 'json']
 
 /** Writes the view's rows and visible columns to `path`; the format follows the file extension. */
