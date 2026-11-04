@@ -1,10 +1,12 @@
 // Row selection moves in the table.
 
-/** The row an arrow key lands on; null when the view has no rows. */
-export function nextRow(current: number | null, delta: number, total: number): number | null {
+/**
+ * The row an arrow key lands on; null when the view has no rows. With nothing
+ * selected it is `first`, the first row in sight.
+ */
+export function nextRow(current: number | null, delta: number, total: number, first = 0): number | null {
     if (total <= 0) return null
-    if (current === null) return 0
-    return Math.max(0, Math.min(total - 1, current + delta))
+    return Math.max(0, Math.min(total - 1, current === null ? first : current + delta))
 }
 
 /**

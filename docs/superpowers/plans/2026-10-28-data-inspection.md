@@ -26,7 +26,7 @@
 
 ## Review Focus
 
-- Selection after a view change, sort change, file reload or query re-run: cleared, panel shows the placeholder, never a different row at the same index. Checked in Task 4 (`selectionClearedOn` list in the store) and Task 8 manual pass.
+- Selection after a view change, sort change, file reload or query re-run: cleared, panel shows the placeholder, never a different row at the same index. Checked in Task 4 (the store clears it in `setView`, the sort setter, `firstPageForTab`, `setData` and `addQuerySession`) and Task 8 manual pass.
 - Huge nested values (a list of 10,000 items): the tree caps children at 200 and renders branches only when expanded. Test in Task 3 (`caps long arrays`).
 - Parquet groups with missing statistics (all-NULL column in a group): min/max `null`, shown empty, not `0`. Test in Task 2 (`parquet_details_null_stats`).
 - Arrow-down past the loaded rows: the next page loads and the selection lands on the next row, no jump to the top. Task 4 step and Task 8 manual pass.

@@ -23,6 +23,7 @@
   import FilterPopover from '$lib/components/FilterPopover.svelte'
   import { addValueFilter, displayColumns, emptyViewState, isFiltered, splitMatches } from '$lib/view'
   import { nextRow, revealDelta } from '$lib/selection'
+  import { placeVertically } from '$lib/popover'
 
   let tableContainer: HTMLDivElement | undefined = $state()
   let containerWidth = $state(0)
@@ -97,6 +98,8 @@
   })
 
   let statsPopoverElement: HTMLElement | undefined = $state()
+  // The latest stats read; a slower earlier one must not fill the popover.
+  let statsRead = 0
 
   // Histogram tooltip
   let histogramTooltip = $state<{
@@ -387,6 +390,26 @@
     dataStore.toggleInspector(true)
   }
 
+  function focusTable() {
+    tableContainer?.focus({ preventScroll: true })
+  }
+
+  function toggleInspector() {
+    dataStore.toggleInspector()
+    // So arrow keys keep moving the selection right after clicking the button.
+    focusTable()
+  }
+
+  /** The first row fully in sight below the sticky header. */
+  function firstVisibleRow(): number {
+    const body = tableContainer?.querySelector('tbody') as HTMLTableSectionElement | null
+    const header = tableContainer?.querySelector('thead')
+    if (!tableContainer || !body || !header) return 0
+    const edge = tableContainer.getBoundingClientRect().top + tableContainer.clientTop + header.offsetHeight
+    const index = Array.from(body.rows).findIndex((row) => row.getBoundingClientRect().top >= edge)
+    return Math.max(0, index)
+  }
+
   function revealRow(index: number) {
     const body = tableContainer?.querySelector('tbody') as HTMLTableSectionElement | null
     const header = tableContainer?.querySelector('thead')
@@ -409,7 +432,7 @@
     const session = dataStore.activeSession
     if (!session || dataStore.loading || movingSelection) return
     const from = session.selectedRow
-    const target = nextRow(from, delta, totalRows)
+    const target = nextRow(from, delta, totalRows, from === null ? firstVisibleRow() : 0)
     if (target === null || target === from) {
       if (from !== null) revealRow(from)
       return
@@ -594,6 +617,8 @@
     }
 
     const headerCell = event.currentTarget as HTMLElement
+    const read = ++statsRead
+    const isCurrent = () => read === statsRead && statsPopover.isOpen
 
     statsPopover = {
       columnIndex: colIndex,
@@ -607,35 +632,7 @@
     // Show the popover
     if (statsPopoverElement) {
       statsPopoverElement.showPopover()
-
-      // Position the popover below the header cell, aligned to a viewport
-      const rect = headerCell.getBoundingClientRect()
-      const popoverRect = statsPopoverElement.getBoundingClientRect()
-
-      // Position below the header
-      let top = rect.bottom + 8
-      let left = rect.left
-
-      // Ensure popover stays within viewport horizontally
-      const viewportWidth = window.innerWidth
-      if (left + popoverRect.width > viewportWidth - 16) {
-        left = viewportWidth - popoverRect.width - 16
-      }
-      if (left < 16) {
-        left = 16
-      }
-
-      // Ensure popover stays within viewport vertically
-      const viewportHeight = window.innerHeight
-      if (top + popoverRect.height > viewportHeight - 16) {
-        // Position above the header instead
-        top = rect.top - popoverRect.height - 8
-      }
-
-      statsPopoverElement.style.left = `${left}px`
-      statsPopoverElement.style.top = `${top}px`
-      // Filled in after this; the content scrolls when it outgrows the window.
-      statsPopoverElement.style.maxHeight = `${viewportHeight - top - 16}px`
+      placeStatsPopover(headerCell)
     }
 
     // Fetch statistics for this column
@@ -645,7 +642,6 @@
       const columnName = columns[colIndex]?.name
       if (!columnName) return
 
-      const isCurrent = () => statsPopover.isOpen && statsPopover.columnIndex === colIndex
       const spec = dataStore.viewSpec()
       const [allStats, topValues] = await Promise.all([
         relationStats(relationId, spec),
@@ -674,21 +670,40 @@
       }
 
       statsPopover.loading = false
+      // It has its real size now.
+      await tick()
+      if (isCurrent()) placeStatsPopover(headerCell)
     } catch (error) {
       console.error('Error fetching statistics:', error)
-      if (statsPopover.columnIndex === colIndex) statsPopover.loading = false
+      if (isCurrent()) statsPopover.loading = false
     }
   }
 
   function filterOnValue(column: string, value: string | null) {
     const session = dataStore.activeSession
     closeStatsPopover()
+    focusTable()
     if (!session) return
     const next = addValueFilter(session.view, column, value)
     if (next !== session.view) dataStore.setView(session.id, next)
   }
 
+  /** Below the header cell if it fits, inside the window. */
+  function placeStatsPopover(anchor: HTMLElement) {
+    if (!statsPopoverElement) return
+    statsPopoverElement.style.maxHeight = 'none'
+    const rect = anchor.getBoundingClientRect()
+    const size = statsPopoverElement.getBoundingClientRect()
+    const margin = 16
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - size.width - margin))
+    const { top, maxHeight } = placeVertically(rect.top, rect.bottom, size.height, window.innerHeight)
+    statsPopoverElement.style.left = `${left}px`
+    statsPopoverElement.style.top = `${top}px`
+    statsPopoverElement.style.maxHeight = `${maxHeight}px`
+  }
+
   function closeStatsPopover() {
+    statsRead++
     if (statsPopoverElement) {
       statsPopoverElement.hidePopover()
     }
@@ -722,9 +737,7 @@
 
   // Closing the inspector drops focus; give it back so arrow keys keep working.
   $effect(() => {
-    if (!dataStore.inspectorOpen && document.activeElement === document.body) {
-      tableContainer?.focus({ preventScroll: true })
-    }
+    if (!dataStore.inspectorOpen && document.activeElement === document.body) focusTable()
   })
 
   onMount(() => {
@@ -878,19 +891,21 @@
   {:else if !data}
     <QueryGuide />
   {:else}
-    <TableToolbar onEditFilter={openFilter} onOpenColumns={openColumns} />
+    <TableToolbar onEditFilter={openFilter} onOpenColumns={openColumns} onToggleInspector={toggleInspector} />
     <div class="table-body">
       <!-- Table container with scroll -->
+      <!-- Holds the focus for arrow keys; the rows inside are the grid. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions -->
       <div
         bind:this={tableContainer}
         bind:clientWidth={containerWidth}
         class="table-scroll-container"
-        role="grid"
         tabindex="0"
         onscroll={handleScroll}
         onkeydown={handleTableKeydown}
       >
         <table
+          role="grid"
           class="data-table"
           class:layout-fixed={tableLayout === 'fixed'}
           class:layout-auto={tableLayout === 'auto'}
@@ -1771,7 +1786,7 @@
 
   .data-row.selected .data-cell.pinned,
   .data-row.selected:hover .data-cell.pinned {
-    background-color: color-mix(in oklch, var(--accent) 18%, var(--bg));
+    background-color: color-mix(in srgb, var(--accent) 18%, var(--bg));
   }
 
   .last-pinned {

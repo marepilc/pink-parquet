@@ -1,7 +1,7 @@
 <script lang="ts">
   import { dtypeIcon } from '$lib/dtypeIcon'
   import type { ParquetDetails, RelationInfo } from '$lib/engine'
-  import { formatBytes, formatRatio } from '$lib/format'
+  import { formatBytes, formatRatio, logicalTypeLabel } from '$lib/format'
 
   let {
     info,
@@ -34,7 +34,7 @@
             <tr>
               <td class="mono">{column.path}</td>
               <td>{column.physical_type ?? ''}</td>
-              <td>{column.logical_type ?? ''}</td>
+              <td title={column.logical_type ?? undefined}>{logicalTypeLabel(column.logical_type ?? '')}</td>
               <td>{column.compression}</td>
               <td>{column.encodings}</td>
               <td class="num">{formatBytes(column.compressed_size)}</td>

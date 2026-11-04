@@ -11,9 +11,11 @@
   let {
     onEditFilter,
     onOpenColumns,
+    onToggleInspector,
   }: {
     onEditFilter: (column: string, anchor: HTMLElement) => void
     onOpenColumns: (anchor: HTMLElement) => void
+    onToggleInspector: () => void
   } = $props()
 
   const SEARCH_DELAY = 300
@@ -149,7 +151,7 @@
     class="columns-button"
     class:active={dataStore.inspectorOpen}
     aria-pressed={dataStore.inspectorOpen}
-    onclick={() => dataStore.toggleInspector()}
+    onclick={onToggleInspector}
   >
     Inspector
   </button>

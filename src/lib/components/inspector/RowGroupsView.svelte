@@ -1,8 +1,12 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity'
   import type { ParquetDetails } from '$lib/engine'
   import { formatBytes } from '$lib/format'
 
   let { details }: { details: ParquetDetails } = $props()
+
+  // A big file has thousands of cells per group, so only open groups render them.
+  const open = new SvelteSet<number>()
 </script>
 
 <section>
@@ -10,36 +14,43 @@
     <p class="empty">This file has no row groups</p>
   {/if}
   {#each details.row_groups as group (group.id)}
-    <details>
+    <details
+      ontoggle={(e) => {
+        if (e.currentTarget.open) open.add(group.id)
+        else open.delete(group.id)
+      }}
+    >
       <summary>
         #{group.id} · {group.num_rows.toLocaleString()} rows · {formatBytes(group.compressed_size)} → {formatBytes(group.uncompressed_size)}
       </summary>
-      <div class="scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Path</th>
-              <th>Min</th>
-              <th>Max</th>
-              <th class="num">NULLs</th>
-              <th class="num">Size</th>
-              <th>Compression</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each group.columns as column, i (i)}
+      {#if open.has(group.id)}
+        <div class="scroll">
+          <table>
+            <thead>
               <tr>
-                <td class="mono">{column.path}</td>
-                <td class="mono stat">{column.min ?? ''}</td>
-                <td class="mono stat">{column.max ?? ''}</td>
-                <td class="num">{column.null_count?.toLocaleString() ?? ''}</td>
-                <td class="num">{formatBytes(column.compressed_size)}</td>
-                <td>{column.compression ?? ''}</td>
+                <th>Path</th>
+                <th>Min</th>
+                <th>Max</th>
+                <th class="num">NULLs</th>
+                <th class="num">Size</th>
+                <th>Compression</th>
               </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {#each group.columns as column, i (i)}
+                <tr>
+                  <td class="mono">{column.path}</td>
+                  <td class="mono stat" title={column.min ?? undefined}>{column.min ?? ''}</td>
+                  <td class="mono stat" title={column.max ?? undefined}>{column.max ?? ''}</td>
+                  <td class="num">{column.null_count?.toLocaleString() ?? ''}</td>
+                  <td class="num">{formatBytes(column.compressed_size)}</td>
+                  <td>{column.compression ?? ''}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
     </details>
   {/each}
 </section>

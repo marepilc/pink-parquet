@@ -8,7 +8,9 @@
     type ParquetDetails,
     type RelationInfo,
     type RowDetail,
+    type ViewSpec,
   } from '$lib/engine'
+  import { latestReader } from '$lib/latestRead'
   import { rowTree } from '$lib/rowTree'
   import { dataStore, type InspectorTab } from '$lib/stores/dataStore.svelte'
   import RowGroupsView from './RowGroupsView.svelte'
@@ -69,38 +71,69 @@
     dataStore.toggleInspector(false)
   }
 
-  let detail = $state<RowDetail | null>(null)
-  let rowError = $state<string | null>(null)
-  // Paths stay open while moving between rows.
-  const expanded = new SvelteSet<string>()
-  let lastRequest = 0
+  /** A row to read, and which rows its position refers to. */
+  interface RowRead {
+    id: string
+    info: RelationInfo
+    spec: ViewSpec
+    specKey: string
+    index: number
+  }
 
-  $effect(() => {
-    const index = selectedRow
+  function sameRows(a: RowRead, b: RowRead) {
+    return a.id === b.id && a.info === b.info && a.specKey === b.specKey
+  }
+
+  const wanted = $derived.by<RowRead | null>(() => {
     const id = relationId
+    const info = data?.info
+    if (tab !== 'row' || selectedRow === null || !id || !info) return null
     const spec = dataStore.viewSpec()
-    // Reads again for a reloaded file or a re-run query.
-    const shown = data
-    const request = ++lastRequest
-    if (tab !== 'row' || index === null || !id || !shown) {
-      detail = null
-      rowError = null
-      return
-    }
-    rowDetail(id, spec, index)
-      .then((result) => {
-        if (request !== lastRequest) return
-        detail = result
-        rowError = null
-      })
-      .catch((error) => {
-        if (request !== lastRequest) return
-        detail = null
-        rowError = errorMessage(error)
-      })
+    return { id, info, spec, specKey: JSON.stringify(spec), index: selectedRow }
   })
 
-  const nodes = $derived(detail ? rowTree(detail.fields) : [])
+  let shownRow = $state.raw<{ read: RowRead; detail: RowDetail } | null>(null)
+  let rowFailure = $state.raw<{ read: RowRead; message: string } | null>(null)
+  let lastRead: RowRead | null = null
+
+  const reader = latestReader<RowRead, RowDetail>(
+    (read) => rowDetail(read.id, read.spec, read.index),
+    (read, outcome) => {
+      if ('value' in outcome) {
+        shownRow = { read, detail: outcome.value }
+        rowFailure = null
+      } else {
+        rowFailure = { read, message: errorMessage(outcome.error) }
+      }
+    }
+  )
+
+  $effect(() => {
+    const read = wanted
+    if (!read) {
+      reader.clear()
+      lastRead = null
+      return
+    }
+    // A new page of rows changes the data's identity, not the row.
+    if (lastRead && sameRows(lastRead, read) && lastRead.index === read.index) return
+    lastRead = read
+    reader.request(read)
+  })
+
+  // A row read for other data (another tab, another view) is never shown; one
+  // of these rows that the selection has moved past stays, dimmed, until the
+  // next read arrives.
+  const currentRow = $derived(shownRow && wanted && sameRows(shownRow.read, wanted) ? shownRow : null)
+  const catchingUp = $derived(!!currentRow && !!wanted && currentRow.read.index !== wanted.index)
+  const rowError = $derived(
+    rowFailure && wanted && sameRows(rowFailure.read, wanted) && rowFailure.read.index === wanted.index
+      ? rowFailure.message
+      : null
+  )
+  // Paths stay open while moving between rows.
+  const expanded = new SvelteSet<string>()
+  const nodes = $derived(currentRow ? rowTree(currentRow.detail.fields) : [])
 
   // Read once per relation and version of its data: a reload brings a new `info` object.
   let detailsByRelation = $state.raw<
@@ -152,10 +185,14 @@
     aria-orientation="vertical"
     aria-label="Resize inspector"
     aria-valuenow={width}
+    aria-valuemin={MIN_WIDTH}
+    aria-valuemax={Math.round(windowWidth * MAX_WIDTH_SHARE)}
     tabindex="0"
     onpointerdown={onHandleDown}
     onpointermove={onHandleMove}
     onpointerup={() => (drag = null)}
+    onpointercancel={() => (drag = null)}
+    onlostpointercapture={() => (drag = null)}
     onkeydown={onHandleKeydown}
   ></div>
 
@@ -185,7 +222,9 @@
         {#if rowError}
           <p class="error">{rowError}</p>
         {:else}
-          <RowTree {nodes} {expanded} onToggle={toggle} />
+          <div class:catching-up={catchingUp}>
+            <RowTree {nodes} {expanded} onToggle={toggle} />
+          </div>
         {/if}
       {/if}
     {:else if wantsDetails && detailsError}
@@ -205,7 +244,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    flex-shrink: 0;
+    min-width: 0;
     min-height: 0;
     background: var(--panel);
     border-left: 1px solid var(--border);
@@ -289,6 +328,10 @@
     border-bottom: 1px solid var(--border);
     color: var(--text-muted);
     font-size: var(--text-sm, 0.875rem);
+  }
+
+  .catching-up {
+    opacity: 0.55;
   }
 
   .placeholder {

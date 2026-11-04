@@ -19,6 +19,8 @@
 
   async function openMenu(event: MouseEvent, node: TreeNode) {
     event.preventDefault()
+    // Past the window listener, which closes the menu on a right-click elsewhere.
+    event.stopPropagation()
     menu = { x: event.clientX, y: event.clientY, node }
     await tick()
     if (!menuElement) return
@@ -55,7 +57,7 @@
   }
 </script>
 
-<svelte:window onclick={closeMenu} />
+<svelte:window onclick={closeMenu} oncontextmenu={closeMenu} onblur={closeMenu} onscrollcapture={closeMenu} />
 
 {#snippet line(node: TreeNode, depth: number)}
   {@const open = expanded.has(node.path)}

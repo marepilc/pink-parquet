@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest'
+import {afterEach, describe, expect, it, vi} from 'vitest'
 import type {ColumnKind, FieldDetail} from './engine'
 import {quoteName, rowTree} from './rowTree'
 
@@ -14,6 +14,13 @@ describe('quoteName', () => {
     it('leaves plain identifiers', () => {
         expect(quoteName('abc_1')).toBe('abc_1')
         expect(quoteName('_x')).toBe('_x')
+    })
+
+    it('quotes DuckDB reserved words', () => {
+        expect(quoteName('order')).toBe('"order"')
+        expect(quoteName('ORDER')).toBe('"ORDER"')
+        expect(quoteName('table')).toBe('"table"')
+        expect(quoteName('orders')).toBe('orders')
     })
 
     it('quotes anything else', () => {
@@ -149,6 +156,22 @@ describe('rowTree', () => {
         expect(st.copyText).toBe(JSON.stringify({s: value, n: 9, l: [1, null]}))
         expect(st.children[0].copyText).toBe(value)
         expect(st.children[2].copyText).toBe('[1,null]')
+    })
+
+    describe('on a large value', () => {
+        afterEach(() => vi.restoreAllMocks())
+
+        it('builds copy text only when asked', () => {
+            const stringify = vi.spyOn(JSON, 'stringify')
+            const [node] = rowTree([nested('l', '[["a"],["b"]]', 'VARCHAR[][]')])
+            expect(stringify).not.toHaveBeenCalled()
+            expect(node.copyText).toBe('[["a"],["b"]]')
+        })
+
+        it('builds children only when asked, once', () => {
+            const parse = rowTree([nested('l', '[[1]]', 'BIGINT[][]')])[0]
+            expect(parse.children).toBe(parse.children)
+        })
     })
 
     it('keeps big numbers in nested values', () => {

@@ -17,6 +17,12 @@ describe('nextRow', () => {
         expect(nextRow(null, -1, 10)).toBe(0)
     })
 
+    it('starts at the first visible row when given one', () => {
+        expect(nextRow(null, 1, 10, 4)).toBe(4)
+        expect(nextRow(null, -1, 10, 4)).toBe(4)
+        expect(nextRow(null, 1, 10, 25)).toBe(9)
+    })
+
     it('has nothing to select in an empty view', () => {
         expect(nextRow(null, 1, 0)).toBeNull()
     })

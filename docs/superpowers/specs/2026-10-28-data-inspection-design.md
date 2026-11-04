@@ -62,6 +62,10 @@ FieldDetail {
 - `json` is set for `nested` columns only; NULL values have `text` and `json`
   null.
 - An index at or past the end of the view returns `not_found`.
+- `to_json` is DuckDB's: inside nested values a FLOAT is written as its DOUBLE
+  value (`1.1` becomes `1.100000023841858`) and a DECIMAL of up to 15 digits
+  loses trailing zeros (`1.10` becomes `1.1`). Top-level columns are not
+  affected; they show the display text.
 
 ### `parquet_details(id) -> ParquetDetails`
 
