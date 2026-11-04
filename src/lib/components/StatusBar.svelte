@@ -1,6 +1,7 @@
 <script lang="ts">
     import {invoke} from '@tauri-apps/api/core'
     import {onMount} from 'svelte'
+    import {formatBytes} from '$lib/format'
     import {dataStore} from '$lib/stores/dataStore.svelte'
     import {tooltipStore} from '$lib/stores/tooltipStore.svelte'
 
@@ -64,14 +65,6 @@
         }
         return `${healthPercent.toFixed(1)}%`
     }
-
-    function formatFileSize(bytes: number): string {
-        if (bytes === 0) return '0 B'
-        const k = 1024
-        const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-        const i = Math.floor(Math.log(bytes) / Math.log(k))
-        return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
-    }
 </script>
 
 <footer class="status-bar">
@@ -91,7 +84,7 @@
             <span>{totalRows.toLocaleString()} rows × {columnsText}</span>
         {/if}
         {#if dataStore.fileMeta && !dataStore.isSqlTabActive}
-            <span>{formatFileSize(dataStore.fileMeta.size)}</span>
+            <span>{formatBytes(dataStore.fileMeta.size)}</span>
         {/if}
         {#if dataStore.nullCount !== null}
             <span>data health {formatDataHealth()}</span>
