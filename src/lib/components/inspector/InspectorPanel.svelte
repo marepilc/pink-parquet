@@ -1,9 +1,19 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { errorMessage, rowDetail, type RowDetail } from '$lib/engine'
+  import {
+    errorMessage,
+    parquetDetails,
+    rowDetail,
+    type ParquetDetails,
+    type RelationInfo,
+    type RowDetail,
+  } from '$lib/engine'
   import { rowTree } from '$lib/rowTree'
   import { dataStore, type InspectorTab } from '$lib/stores/dataStore.svelte'
+  import RowGroupsView from './RowGroupsView.svelte'
   import RowTree from './RowTree.svelte'
+  import SchemaView from './SchemaView.svelte'
 
   const MIN_WIDTH = 280
   const MAX_WIDTH_SHARE = 0.6
@@ -92,6 +102,40 @@
 
   const nodes = $derived(detail ? rowTree(detail.fields) : [])
 
+  // Read once per relation and version of its data: a reload brings a new `info` object.
+  let detailsByRelation = $state.raw<
+    Record<string, { info: RelationInfo; value: ParquetDetails | null; error: string | null }>
+  >({})
+
+  const wantsDetails = $derived(isParquet && (tab === 'schema' || tab === 'row_groups'))
+  const detailsEntry = $derived.by(() => {
+    const entry = relationId ? detailsByRelation[relationId] : undefined
+    return entry && entry.info === data?.info ? entry : null
+  })
+  const shownDetails = $derived(detailsEntry?.value ?? null)
+  const detailsError = $derived(detailsEntry?.error ?? null)
+
+  $effect(() => {
+    const info = data?.info
+    const id = relationId
+    if (!wantsDetails || !info || !id) return
+    untrack(() => {
+      if (detailsByRelation[id]?.info === info) return
+      const store = (value: ParquetDetails | null, error: string | null) => {
+        detailsByRelation = { ...detailsByRelation, [id]: { info, value, error } }
+      }
+      store(null, null)
+      // A reload may have started another read; only the latest version is kept.
+      parquetDetails(id)
+        .then((value) => {
+          if (detailsByRelation[id]?.info === info) store(value, null)
+        })
+        .catch((error) => {
+          if (detailsByRelation[id]?.info === info) store(null, errorMessage(error))
+        })
+    })
+  })
+
   function toggle(path: string) {
     if (!expanded.delete(path)) expanded.add(path)
   }
@@ -144,6 +188,14 @@
           <RowTree {nodes} {expanded} onToggle={toggle} />
         {/if}
       {/if}
+    {:else if wantsDetails && detailsError}
+      <p class="error">{detailsError}</p>
+    {:else if wantsDetails && !shownDetails}
+      <p class="placeholder">Reading the file's metadata…</p>
+    {:else if tab === 'row_groups' && shownDetails}
+      <RowGroupsView details={shownDetails} />
+    {:else if tab === 'schema' && data}
+      <SchemaView info={data.info} details={shownDetails} />
     {/if}
   </div>
 </aside>
